@@ -1,0 +1,53 @@
+---
+title: "Validation du sujet"
+subtitle: "BINV3180 - Administration & Infrastructure"
+# Membres du groupe
+author:
+  - name: "Marouane Aarrass"
+  - name: "Kévin Akator"
+  - name: "Fodé Bangura"
+  - name: "Jordi van Cuijlenborg"
+date: 2026-10-05
+date-format: "D MMMM YYYY"
+# Groupe
+group: "Groupe 9"
+format:
+  html:
+    toc: false
+    theme: cosmo
+lang: fr
+---
+
+**{{< meta group >}}**
+
+---
+
+::: {.callout-tip}
+Sujet accepté : vous pouvez commencer, en tenant compte des remarques et conseils ci-dessous.
+:::
+
+## Sujet validé
+
+| Champ | Validation |
+|---|---|
+| **Sujet** | Mise en place d'une infrastructure de supervision avec Prometheus et Grafana |
+| **Technologies** | Prometheus, Grafana, Node Exporter, Apache, SSH |
+| **Statut** | Sujet accepté |
+| **Difficulté retenue** | Deux à trois étoiles |
+
+## Remarques / conseils
+
+- Un autre groupe a un sujet très proche : ajoutez un élément qui vous différencie. Par exemple : Alertmanager avec notification, blackbox_exporter, plusieurs machines supervisées.
+- Test 4 : Node Exporter ne détecte pas l'arrêt d'Apache. Il faut ajouter blackbox_exporter ou apache_exporter.
+- Vous parlez d'alerte : précisez comment elle sera gérée (Alertmanager ou Grafana Alerting).
+- Forme : votre fichier .qmd est encodé en UTF-16, réenregistrez-le en UTF-8 pour Quarto. Deux auteurs sont encore notés « Prénom Nom ».
+
+## Remarques / conseils généraux
+
+- Avancez calmement, étape par étape : faites fonctionner une brique, testez-la, documentez-la, puis passez à la suivante. N'installez pas tout d'un coup.
+- Faites un snapshot VirtualBox à chaque étape qui fonctionne : c'est votre filet de sécurité.
+- Documentez au fur et à mesure (commandes, fichiers de configuration, erreurs rencontrées et solutions), pas à la fin.
+- Visez d'abord une version de base qui fonctionne. Les options viendront ensuite si le temps le permet.
+- Vérifiez le dimensionnement (RAM, disque) et le plan réseau avant de commencer.
+
+Bon travail !
