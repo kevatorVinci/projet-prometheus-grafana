@@ -1,0 +1,21 @@
+# VirtualBox
+*.iso
+*.vdi
+*.vmdk
+*.vbox
+*.vbox-prev
+
+# Quarto
+*.quarto_ipynb
+/.quarto/
+
+# Fichiers système et temporaires
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# Environnements et secrets
+.env
+*.key
+*.pem
