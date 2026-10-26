@@ -4,6 +4,7 @@
 *.vmdk
 *.vbox
 *.vbox-prev
+*.html
 
 # Quarto
 *.quarto_ipynb
@@ -19,3 +20,10 @@ Thumbs.db
 .env
 *.key
 *.pem
+
+01_validation_groupe09.html
+01_validation_groupe09_files/
+02_architecture.html
+02_architecture_files/
+Exemple_prof/...html
+Exemple_prof/..._files/
