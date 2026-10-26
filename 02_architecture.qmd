@@ -144,4 +144,3 @@ ping -c 3 192.168.56.12
 | `grafana` vers `prometheus` | 0 % de perte | À compléter |
 | Accès Internet (NAT) depuis chaque VM | `apt update` réussit | À compléter |
 
-![Capture : résultat des ping entre les VMs](images/architecture_ping.png)
