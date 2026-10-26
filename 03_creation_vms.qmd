@@ -1,3 +1,11 @@
+---
+title: "Création des VM, réseau host-only et NAT"
+lang: fr
+toc: true
+toc-title: "Table des matières"
+toc-depth: 3
+---
+
 ## Création des VMs, réseau host-only et NAT
 
 Cette section décrit la création des trois machines virtuelles Debian et leur configuration réseau. Chaque membre applique les mêmes étapes pour sa propre VM, en changeant uniquement le nom, la RAM et l’adresse IP (voir le plan d’adressage).
@@ -634,15 +642,13 @@ Répéter avec `192.168.56.11` et `192.168.56.12`. La connexion avec PuTTY, dét
 
 #### 4. Tableau de vérification
 
-Renseigner les résultats obtenus après avoir effectué les tests sur chacune des trois VM.
-
 | Test | Résultat attendu | Résultat obtenu |
 |---|---|---|
-| `cat /etc/os-release` sur chaque VM | Debian GNU/Linux 13, nom de code trixie | À compléter après vérification des trois VM |
-| `ip -br a` sur chaque VM | IP host-only du plan d’adressage | À compléter après vérification des trois VM |
-| `ping` vers les deux autres VM, depuis chaque VM | 0 % de perte | À compléter après les tests entre les trois VM |
-| `apt update` sur chaque VM | Se termine sans erreur | À compléter après vérification des trois VM |
-| SSH depuis l’hôte vers chaque VM | Connexion réussie | Prometheus : connexion réussie avec `kevatoruser`. Grafana et Cible : à vérifier. |
+| `cat /etc/os-release` sur chaque VM | Debian GNU/Linux 13, nom de code trixie | Réussi : Debian GNU/Linux 13 (trixie) identifié sur les trois VM |
+| `ip -br a` sur chaque VM | IP host-only du plan d’adressage | Réussi : `192.168.56.10/24` sur Prometheus, `192.168.56.11/24` sur Grafana et `192.168.56.12/24` sur Cible |
+| `ping` vers les deux autres VM, depuis chaque VM | 0 % de perte | Réussi : les six tests de communication entre les trois VM se terminent avec 0 % de perte |
+| `sudo apt update` sur chaque VM | Se termine sans erreur | Réussi : les listes de paquets sont actualisées sans erreur sur les trois VM |
+| SSH depuis l’hôte vers chaque VM | Connexion réussie | Réussi : connexion SSH établie vers Prometheus, Grafana et Cible avec les utilisateurs créés pendant l’installation |
 
 #### 5. Captures des vérifications
 
