@@ -121,7 +121,7 @@ Le nom des interfaces (par exemple `enp0s3`, `enp0s8`) peut varier d'une install
 | 1 | Plan d'adressage et diagramme | Kévin |
 | 2 | Création des VMs, réseau host-only et NAT | Chacun sa VM |
 | 3 | Prometheus et Node Exporter | Kévin |
-| 4 | Apache et blackbox_exporter | Membre C |
+| 4 | Apache et blackbox_exporter | Fodé  |
 | 5 | Grafana, datasource et dashboards | Membre B |
 | 6 | Alertmanager et notification | Membre D |
 | 7 | Tableau de tests final (chacun fournit ses tests) | Membre D (assemblage) |
