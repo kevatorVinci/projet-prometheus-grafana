@@ -21,7 +21,6 @@ Grafana sera installé dans une section suivante pour créer des tableaux de bor
 
 | VM | Adresse IP host-only | Composant | Port TCP |
 |---|---|---|---|
-| `prometheus` | `192.168.56.10` | Prometheus | `9090` |
 | `prometheus` | `192.168.56.10` | Node Exporter | `9100` |
 | `cible` | `192.168.56.12` | Node Exporter | `9100` |
 | `grafana` | `192.168.56.11` | Grafana, dans une section suivante | Non utilisé ici |
