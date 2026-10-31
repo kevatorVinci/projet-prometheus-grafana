@@ -1,0 +1,391 @@
+---
+title: "Installation d’Apache et de blackbox_exporter"
+lang: fr
+toc: true
+toc-title: "Table des matières"
+toc-depth: 3
+---
+
+## Installation d’Apache et de blackbox_exporter
+
+### Objectif
+
+Installer sur la VM `cible` le service à superviser et la sonde qui vérifie sa disponibilité :
+
+- **Apache**, le serveur web supervisé ;
+- **blackbox_exporter**, qui teste Apache de l’extérieur en HTTP et expose le résultat à Prometheus.
+
+Node Exporter, installé dans la section précédente, ne voit que le système (processeur, mémoire, disques, réseau). Il ne détecte pas l’arrêt d’Apache : la machine reste en bonne santé même si le site web ne répond plus. blackbox_exporter comble ce manque.
+
+#### Architecture utilisée
+
+| VM | Adresse IP host-only | Composant | Port TCP |
+|---|---|---|---|
+| `cible` | `192.168.56.12` | Apache | `80` |
+| `cible` | `192.168.56.12` | blackbox_exporter | `9115` |
+
+blackbox_exporter envoie une requête HTTP à Apache et renvoie le résultat de la sonde :
+
+```{mermaid}
+flowchart LR
+  subgraph VMC["VM cible : 192.168.56.12"]
+    BB["blackbox_exporter :9115"]
+    AP["Apache :80"]
+  end
+  BB -->|"sonde HTTP"| AP
+```
+
+Le résultat principal d’une sonde est la métrique `probe_success` :
+
+| Valeur | Signification |
+|---|---|
+| `1` | Le service a répondu correctement |
+| `0` | Le service ne répond pas |
+
+::: {.callout-note}
+La collecte de ces résultats par Prometheus (job de type `/probe`) est configurée dans la section consacrée à Prometheus. Cette section se limite à l’installation et au test d’Apache et de blackbox_exporter sur la VM `cible`.
+:::
+
+### Prérequis
+
+Avant de commencer :
+
+- la VM `cible` doit être démarrée et son adresse host-only doit être `192.168.56.12` ;
+- l’accès Internet par NAT doit fonctionner pour télécharger les paquets ;
+- l’utilisateur standard doit pouvoir exécuter des commandes avec `sudo` ;
+- Node Exporter doit être installé et actif sur la VM `cible` (section précédente) ;
+- la VM `prometheus` doit être démarrée pour le test d’accès à Apache depuis une autre machine ;
+- les snapshots `01-vm-de-base` et `02-prometheus-node-exporter` doivent avoir été créés.
+
+::: {.callout-tip}
+Avant une installation, vérifier le nom de la machine affiché dans l’invite de commande ou avec `hostname`.
+:::
+
+### Étape 1 : installer Apache
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `cible`.
+
+#### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+cible
+```
+
+#### 2. Installer les paquets
+
+```bash
+sudo apt update
+sudo apt install -y apache2 curl
+```
+
+::: {.callout-note}
+Cette procédure utilise la version d’Apache fournie par les dépôts Debian. Le paquet s’appelle `apache2` et le service porte le même nom.
+:::
+
+#### 3. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now apache2
+```
+
+Vérifier son état :
+
+```bash
+sudo systemctl status apache2 --no-pager
+```
+
+Le résultat doit notamment contenir :
+
+```text
+Active: active (running)
+```
+
+![Service Apache démarré sur la VM cible.](images/05_service_apache.png){width=650 fig-align="center"}
+
+### Étape 2 : tester Apache
+
+#### 1. Test local
+
+Sur la VM `cible` :
+
+```bash
+curl -I http://localhost
+```
+
+La première ligne de la réponse doit être :
+
+```text
+HTTP/1.1 200 OK
+```
+
+![Réponse HTTP 200 d’Apache en local.](images/05_curl_local.png){width=650 fig-align="center"}
+
+#### 2. Test depuis la VM prometheus
+
+Ce test confirme que la VM `cible` est joignable sur le port 80 par le réseau host-only.
+
+Sur la VM `prometheus` :
+
+```bash
+curl -I http://192.168.56.12
+```
+
+Le résultat attendu est également `HTTP/1.1 200 OK`.
+
+#### 3. Test depuis la machine hôte
+
+Dans le navigateur de la machine hôte, ouvrir :
+
+```text
+http://192.168.56.12
+```
+
+La page par défaut d’Apache (« Apache2 Debian Default Page ») doit apparaître.
+
+![Page par défaut d’Apache accessible depuis la machine hôte.](images/05_page_apache.png){width=650 fig-align="center"}
+
+::: {.callout-note}
+Dans le navigateur de la machine hôte, utiliser `192.168.56.12`, et non `localhost`.
+
+`localhost` désignerait la machine hôte, alors qu’Apache fonctionne dans la VM.
+:::
+
+### Étape 3 : créer un snapshot après Apache
+
+Après validation des tests d’Apache, créer un snapshot de la VM `cible`, qui contient maintenant Node Exporter et Apache.
+
+1. Éteindre proprement la VM :
+
+   ```bash
+   sudo shutdown -h now
+   ```
+
+2. Dans VirtualBox, sélectionner la VM `cible`, ouvrir la vue `Snapshots` ou `Instantanés`, puis cliquer sur `Prendre` ou `Take`.
+3. Utiliser le nom :
+
+   ```text
+   03-apache
+   ```
+
+4. Rallumer la VM `cible`.
+
+Conserver également les snapshots précédents.
+
+::: {.callout-note}
+Seule la VM `cible` est éteinte. Les autres VM n’ont pas besoin de l’être. Pendant l’extinction, Prometheus affiche les points de collecte de la VM `cible` à l’état `DOWN`, puis ils repassent à `UP` au redémarrage.
+:::
+
+### Étape 4 : installer blackbox_exporter
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `cible`.
+
+#### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu : `cible`.
+
+#### 2. Installer le paquet
+
+```bash
+sudo apt update
+sudo apt install -y prometheus-blackbox-exporter
+```
+
+::: {.callout-note}
+Avec les paquets Debian utilisés ici, le nom du service est `prometheus-blackbox-exporter`.
+
+Il ne faut pas le confondre avec `blackbox_exporter`, nom souvent utilisé dans les procédures d’installation manuelle.
+:::
+
+#### 3. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now prometheus-blackbox-exporter
+```
+
+Vérifier son état :
+
+```bash
+sudo systemctl status prometheus-blackbox-exporter --no-pager
+```
+
+Le résultat doit notamment contenir :
+
+```text
+Active: active (running)
+```
+
+![Service blackbox_exporter démarré sur la VM cible.](images/06_service_blackbox.png){width=650 fig-align="center"}
+
+#### 4. Vérifier le port en écoute
+
+```bash
+sudo ss -ltnp | grep 9115
+```
+
+Le résultat attendu est une ligne `LISTEN` pour le port `9115`.
+
+| Adresse affichée | Signification |
+|---|---|
+| `*:9115` ou `0.0.0.0:9115` | Accessible depuis les autres VM, ce qui est nécessaire pour Prometheus |
+| `127.0.0.1:9115` | Accessible uniquement en local, l’écoute doit être modifiée |
+
+![Port 9115 en écoute sur la VM cible.](images/06_port_blackbox.png){width=650 fig-align="center"}
+
+### Étape 5 : tester une sonde manuelle
+
+Cette étape confirme que blackbox_exporter arrive à joindre Apache. Sur la VM `cible` :
+
+```bash
+curl "http://localhost:9115/probe?target=http://localhost&module=http_2xx"
+```
+
+La réponse est une longue liste de métriques. Pour n’afficher que les deux lignes utiles :
+
+```bash
+curl -s "http://localhost:9115/probe?target=http://localhost&module=http_2xx" | grep -E '^probe_success|^probe_http_status_code'
+```
+
+Le résultat attendu est :
+
+```text
+probe_http_status_code 200
+probe_success 1
+```
+
+![Sonde manuelle réussie avec probe_success 1.](images/06_sonde_succes.png){width=650 fig-align="center"}
+
+Rôle des paramètres de l’URL :
+
+| Paramètre | Rôle |
+|---|---|
+| `target` | Adresse à tester, ici le serveur Apache local |
+| `module` | Type de sonde défini dans la configuration de blackbox_exporter, ici `http_2xx` (réponse HTTP avec un code 2xx) |
+
+### Étape 6 : tester la détection d’un arrêt d’Apache
+
+Ce test vérifie que la sonde détecte réellement l’arrêt du service. Arrêter Apache, relancer la sonde, puis redémarrer Apache :
+
+```bash
+sudo systemctl stop apache2
+curl -s "http://localhost:9115/probe?target=http://localhost&module=http_2xx" | grep '^probe_success'
+sudo systemctl start apache2
+```
+
+Le résultat attendu pendant l’arrêt est :
+
+```text
+probe_success 0
+```
+
+![Sonde en échec quand Apache est arrêté.](images/06_sonde_echec.png){width=650 fig-align="center"}
+
+::: {.callout-warning}
+Ne pas oublier de redémarrer Apache après le test avec `sudo systemctl start apache2`.
+:::
+
+::: {.callout-note}
+Pendant l’arrêt d’Apache, Node Exporter continue de fonctionner normalement : la machine est en bonne santé, mais le service web ne répond plus. C’est ce que blackbox_exporter permet de détecter.
+:::
+
+### Étape 7 : tableau de vérification
+
+| Test | Résultat attendu | Résultat obtenu |
+|---|---|---|
+| Service `apache2` | `active (running)` | Réussi : service actif |
+| `curl -I http://localhost` sur `cible` | `HTTP/1.1 200 OK` | Réussi : réponse `200 OK` |
+| `curl -I http://192.168.56.12` depuis `prometheus` | `HTTP/1.1 200 OK` | Réussi : réponse `200 OK` |
+| Page sur `http://192.168.56.12` depuis la machine hôte | Page par défaut d’Apache | Réussi : page affichée dans le navigateur de la machine hôte |
+| Snapshot `03-apache` de la VM `cible` | Snapshot visible dans VirtualBox | Réussi : snapshot créé |
+| Service `prometheus-blackbox-exporter` | `active (running)` | Réussi : service actif (version 0.26.0) |
+| `ss -ltnp \| grep 9115` | Un service écoute sur le port `9115` | Réussi : écoute sur `*:9115` |
+| Sonde manuelle avec Apache actif | `probe_success 1` | Réussi : `probe_success 1` et code HTTP `200` |
+| Sonde manuelle avec Apache arrêté | `probe_success 0` | Réussi : `probe_success 0` |
+| Apache redémarré après le test | `active (running)` | Réussi : service actif |
+| Snapshot `04-blackbox` de la VM `cible` | Snapshot visible dans VirtualBox | Réussi : snapshot créé |
+
+### Étape 8 : créer un snapshot après blackbox_exporter
+
+Après validation de tous les tests, créer un nouveau snapshot de la VM `cible`, qui contient maintenant Node Exporter, Apache et blackbox_exporter.
+
+1. Vérifier qu’Apache est de nouveau actif :
+
+   ```bash
+   sudo systemctl status apache2 --no-pager
+   ```
+
+2. Éteindre proprement la VM :
+
+   ```bash
+   sudo shutdown -h now
+   ```
+
+3. Dans VirtualBox, sélectionner la VM `cible`, ouvrir la vue `Snapshots` ou `Instantanés`, puis cliquer sur `Prendre` ou `Take`.
+4. Utiliser le nom :
+
+   ```text
+   04-blackbox
+   ```
+
+5. Rallumer la VM `cible`.
+
+Conserver également les snapshots précédents `01-vm-de-base`, `02-prometheus-node-exporter` et `03-apache`.
+
+### Problèmes courants
+
+| Symptôme | Vérification ou action |
+|---|---|
+| La page Apache n’apparaît pas depuis la machine hôte | Vérifier l’IP utilisée, le service `apache2` et l’écoute sur le port `80` |
+| `curl` depuis `prometheus` échoue | Vérifier que `cible` est allumée et que les deux VM utilisent le même réseau host-only |
+| Le service Apache n’est pas `active` | Consulter les journaux d’Apache |
+| Le paquet `prometheus-blackbox-exporter` est introuvable | Vérifier l’accès Internet par NAT et relancer `sudo apt update` |
+| Aucun service n’écoute sur le port `9115` | Vérifier que le service blackbox_exporter est démarré |
+| `probe_success` vaut `0` alors qu’Apache fonctionne | Vérifier qu’Apache est actif et que l’URL de la cible est correcte |
+
+#### Consulter les journaux d’Apache
+
+```bash
+sudo journalctl -u apache2 -n 50 --no-pager
+```
+
+#### Consulter les journaux de blackbox_exporter
+
+```bash
+sudo journalctl -u prometheus-blackbox-exporter -n 50 --no-pager
+```
+
+#### Vérifier les ports en écoute
+
+Sur la VM `cible` :
+
+```bash
+sudo ss -ltnp | grep -E ':80|:9115'
+```
+
+Si un service écoute uniquement sur `127.0.0.1`, il n’est pas accessible depuis une autre machine. Vérifier alors ses paramètres d’écoute.
+
+::: {.callout-warning}
+Cette configuration est destinée au réseau privé du laboratoire.
+
+Une installation Debian standard n’active aucun pare-feu : les ports `80` et `9115` sont donc ouverts sur le réseau host-only. Ne pas ajouter de redirection NAT ni exposer ces ports publiquement. Cette section ne configure ni authentification ni chiffrement HTTP pour ces interfaces.
+:::
+
+### Résultat attendu
+
+À la fin de cette section :
+
+- Apache fonctionne sur `192.168.56.12:80` et répond depuis la VM `prometheus` comme depuis la machine hôte ;
+- blackbox_exporter fonctionne sur `192.168.56.12:9115` ;
+- une sonde manuelle retourne `probe_success 1` quand Apache fonctionne, et `probe_success 0` quand il est arrêté ;
+- les snapshots `03-apache` et `04-blackbox` de la VM `cible` sont créés.
+
+La collecte de ces résultats par Prometheus, les tableaux de bord Grafana et les alertes Alertmanager sont traités dans les sections suivantes.
