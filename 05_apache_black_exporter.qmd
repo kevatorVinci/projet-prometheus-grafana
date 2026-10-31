@@ -13,7 +13,8 @@ toc-depth: 3
 Installer sur la VM `cible` le service à superviser et la sonde qui vérifie sa disponibilité :
 
 - **Apache**, le serveur web supervisé ;
-- **blackbox_exporter**, qui teste Apache de l’extérieur en HTTP et expose le résultat à Prometheus.
+- **blackbox_exporter**, qui teste Apache de l’extérieur en HTTP et expose le résultat à Prometheus ;
+- la **configuration de Prometheus** (sur la VM `prometheus`), pour qu’il collecte les résultats de la sonde.
 
 Node Exporter, installé dans la section précédente, ne voit que le système (processeur, mémoire, disques, réseau). Il ne détecte pas l’arrêt d’Apache : la machine reste en bonne santé même si le site web ne répond plus. blackbox_exporter comble ce manque.
 
@@ -23,15 +24,20 @@ Node Exporter, installé dans la section précédente, ne voit que le système (
 |---|---|---|---|
 | `cible` | `192.168.56.12` | Apache | `80` |
 | `cible` | `192.168.56.12` | blackbox_exporter | `9115` |
+| `prometheus` | `192.168.56.10` | Prometheus (job `blackbox_apache`) | `9090` |
 
-blackbox_exporter envoie une requête HTTP à Apache et renvoie le résultat de la sonde :
+Prometheus demande une sonde à blackbox_exporter, qui envoie une requête HTTP à Apache et renvoie le résultat :
 
 ```{mermaid}
 flowchart LR
+  subgraph VMP["VM prometheus : 192.168.56.10"]
+    P["Prometheus :9090"]
+  end
   subgraph VMC["VM cible : 192.168.56.12"]
     BB["blackbox_exporter :9115"]
     AP["Apache :80"]
   end
+  P -->|"requête HTTP /probe toutes les 15 s"| BB
   BB -->|"sonde HTTP"| AP
 ```
 
@@ -43,7 +49,7 @@ Le résultat principal d’une sonde est la métrique `probe_success` :
 | `0` | Le service ne répond pas |
 
 ::: {.callout-note}
-La collecte de ces résultats par Prometheus (job de type `/probe`) est configurée dans la section consacrée à Prometheus. Cette section se limite à l’installation et au test d’Apache et de blackbox_exporter sur la VM `cible`.
+Comme pour Node Exporter, c’est Prometheus qui vient chercher les résultats (mode *pull*). Pour blackbox_exporter, il lui faut en plus indiquer le service à tester : c’est le rôle du job `blackbox_apache` ajouté à l’étape 7.
 :::
 
 ### Prérequis
@@ -54,7 +60,7 @@ Avant de commencer :
 - l’accès Internet par NAT doit fonctionner pour télécharger les paquets ;
 - l’utilisateur standard doit pouvoir exécuter des commandes avec `sudo` ;
 - Node Exporter doit être installé et actif sur la VM `cible` (section précédente) ;
-- la VM `prometheus` doit être démarrée pour le test d’accès à Apache depuis une autre machine ;
+- la VM `prometheus` doit être démarrée, avec Prometheus installé et configuré pour Node Exporter (section précédente), car on y ajoute le job blackbox ;
 - les snapshots `01-vm-de-base` et `02-prometheus-node-exporter` doivent avoir été créés.
 
 ::: {.callout-tip}
@@ -297,7 +303,161 @@ Ne pas oublier de redémarrer Apache après le test avec `sudo systemctl start a
 Pendant l’arrêt d’Apache, Node Exporter continue de fonctionner normalement : la machine est en bonne santé, mais le service web ne répond plus. C’est ce que blackbox_exporter permet de détecter.
 :::
 
-### Étape 7 : tableau de vérification
+### Étape 7 : ajouter le job blackbox dans Prometheus
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+#### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+prometheus
+```
+
+#### 2. Sauvegarder la configuration
+
+```bash
+sudo cp -a /etc/prometheus/prometheus.yml /etc/prometheus/prometheus.yml.avant-blackbox
+```
+
+#### 3. Ouvrir le fichier
+
+```bash
+sudo nano /etc/prometheus/prometheus.yml
+```
+
+#### 4. Ajouter le job
+
+À la suite du job `node_exporter`, dans la même section `scrape_configs`, ajouter :
+
+```yaml
+  - job_name: "blackbox_apache"
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://localhost
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 192.168.56.12:9115
+```
+
+![Job blackbox_apache dans prometheus.yml.](images/07_configuration_blackbox.png){width=650 fig-align="center"}
+
+Rôle de chaque élément :
+
+| Élément | Rôle |
+|---|---|
+| `job_name` | Nom du groupe de points de collecte, repris dans l’étiquette `job` des métriques |
+| `metrics_path: /probe` | Prometheus appelle `/probe` au lieu de `/metrics` |
+| `params: module: [http_2xx]` | Type de sonde demandé : une requête HTTP qui doit retourner un code 2xx |
+| `targets` | Service à tester, ici Apache vu depuis la VM `cible` |
+| `relabel_configs` | Transmettent le service à tester à blackbox_exporter, conservent son adresse dans l’étiquette `instance`, et redirigent la requête vers `192.168.56.12:9115` |
+
+::: {.callout-note}
+Avec un job classique, Prometheus interroge directement l’adresse indiquée dans `targets`. Ici, `http://localhost` n’est pas l’adresse interrogée : c’est le service que blackbox_exporter doit tester. Prometheus interroge en réalité `192.168.56.12:9115`, comme le montre le dernier bloc de `relabel_configs`.
+:::
+
+::: {.callout-warning}
+Le YAML utilise des espaces pour l’indentation, pas des tabulations. Le nouveau job doit être au même niveau que les jobs existants, dans la section `scrape_configs` : ne pas créer une deuxième section `scrape_configs`.
+:::
+
+#### 5. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O`.
+2. Appuyer sur `Entrée` pour confirmer le nom du fichier.
+3. Appuyer sur `Ctrl + X`.
+
+#### 6. Vérifier la syntaxe
+
+```bash
+sudo promtool check config /etc/prometheus/prometheus.yml
+```
+
+Le résultat doit signaler une configuration valide, avec une mention de réussite comme `SUCCESS`.
+
+![Validation de la configuration avec promtool.](images/07_validation_promtool.png){width=650 fig-align="center"}
+
+#### 7. Appliquer la configuration
+
+```bash
+sudo systemctl restart prometheus
+sudo systemctl status prometheus --no-pager
+```
+
+Le service doit être `active (running)`.
+
+### Étape 8 : vérifier le point de collecte
+
+Depuis le navigateur de la machine hôte, ouvrir :
+
+```text
+http://192.168.56.10:9090/classic/targets
+```
+
+Attendre quelques secondes si nécessaire. Le job `blackbox_apache` doit apparaître à l’état `UP`.
+
+![Point de collecte blackbox_apache à l’état UP.](images/07_targets_blackbox.png){width=650 fig-align="center"}
+
+::: {.callout-note}
+`UP` signifie que Prometheus a réussi à interroger blackbox_exporter. Cela ne dit pas encore qu’Apache fonctionne : cette information est dans la valeur de `probe_success`, vérifiée à l’étape suivante.
+:::
+
+### Étape 9 : interroger et tester la métrique probe_success
+
+Les requêtes de cette étape sont à saisir dans l’interface web de Prometheus, depuis le navigateur de la machine hôte (`http://192.168.56.10:9090`).
+
+#### 1. Vérifier que la sonde réussit
+
+```promql
+probe_success{job="blackbox_apache"}
+```
+
+Cliquer sur `Execute`. Le résultat attendu est une série avec la valeur `1`.
+
+![Requête probe_success avec Apache actif.](images/07_requete_probe_success.png){width=650 fig-align="center"}
+
+#### 2. Arrêter Apache
+
+Sur la VM `cible` :
+
+```bash
+sudo systemctl stop apache2
+```
+
+Attendre une trentaine de secondes, puis relancer la même requête dans Prometheus. La valeur doit passer à `0`.
+
+![Requête probe_success avec Apache arrêté.](images/07_requete_probe_arret.png){width=650 fig-align="center"}
+
+#### 3. Redémarrer Apache
+
+Sur la VM `cible` :
+
+```bash
+sudo systemctl start apache2
+```
+
+Attendre une trentaine de secondes, puis relancer la requête. La valeur repasse à `1`.
+
+::: {.callout-warning}
+Ne pas oublier de redémarrer Apache après le test.
+:::
+
+::: {.callout-note}
+Pendant l’arrêt d’Apache, le point de collecte `blackbox_apache` reste `UP` : blackbox_exporter fonctionne, c’est le service testé qui ne répond plus. Seule la valeur de `probe_success` change. Cette valeur sera utilisée plus tard pour déclencher une alerte avec Alertmanager.
+:::
+
+### Étape 10 : tableau de vérification
 
 | Test | Résultat attendu | Résultat obtenu |
 |---|---|---|
@@ -311,9 +471,14 @@ Pendant l’arrêt d’Apache, Node Exporter continue de fonctionner normalement
 | Sonde manuelle avec Apache actif | `probe_success 1` | Réussi : `probe_success 1` et code HTTP `200` |
 | Sonde manuelle avec Apache arrêté | `probe_success 0` | Réussi : `probe_success 0` |
 | Apache redémarré après le test | `active (running)` | Réussi : service actif |
+| `promtool check config` après ajout du job | Configuration valide | Réussi : validation avec le message `SUCCESS` |
+| Page `/targets` | Le job `blackbox_apache` est `UP` | Réussi : point de collecte `UP` |
+| Requête `probe_success{job="blackbox_apache"}` avec Apache actif | Valeur `1` | Réussi : valeur `1` |
+| Même requête avec Apache arrêté | Valeur `0` | Réussi : valeur `0` |
+| Même requête après redémarrage d’Apache | Valeur `1` | Réussi : valeur `1` |
 | Snapshot `04-blackbox` de la VM `cible` | Snapshot visible dans VirtualBox | Réussi : snapshot créé |
 
-### Étape 8 : créer un snapshot après blackbox_exporter
+### Étape 11 : créer un snapshot après blackbox_exporter
 
 Après validation de tous les tests, créer un nouveau snapshot de la VM `cible`, qui contient maintenant Node Exporter, Apache et blackbox_exporter.
 
@@ -350,6 +515,10 @@ Conserver également les snapshots précédents `01-vm-de-base`, `02-prometheus-
 | Le paquet `prometheus-blackbox-exporter` est introuvable | Vérifier l’accès Internet par NAT et relancer `sudo apt update` |
 | Aucun service n’écoute sur le port `9115` | Vérifier que le service blackbox_exporter est démarré |
 | `probe_success` vaut `0` alors qu’Apache fonctionne | Vérifier qu’Apache est actif et que l’URL de la cible est correcte |
+| Le job `blackbox_apache` n’apparaît pas sur `/targets` | Vérifier le fichier modifié, sa syntaxe avec `promtool` et le redémarrage du service `prometheus` |
+| Le job `blackbox_apache` est `DOWN` | Vérifier que blackbox_exporter fonctionne sur `cible` et que `192.168.56.12:9115` est joignable depuis `prometheus` |
+| `probe_success` ne retourne aucune série | Vérifier le nom du job et attendre quelques collectes après le redémarrage de Prometheus |
+| `promtool` signale une erreur | Vérifier l’indentation (espaces, pas de tabulations) et que le job est dans la section `scrape_configs` existante |
 
 #### Consulter les journaux d’Apache
 
@@ -386,6 +555,8 @@ Une installation Debian standard n’active aucun pare-feu : les ports `80` et `
 - Apache fonctionne sur `192.168.56.12:80` et répond depuis la VM `prometheus` comme depuis la machine hôte ;
 - blackbox_exporter fonctionne sur `192.168.56.12:9115` ;
 - une sonde manuelle retourne `probe_success 1` quand Apache fonctionne, et `probe_success 0` quand il est arrêté ;
+- Prometheus collecte les résultats de la sonde toutes les 15 secondes, et le job `blackbox_apache` est `UP` ;
+- la métrique `probe_success` vaut `1` quand Apache fonctionne, passe à `0` quand il est arrêté, et repasse à `1` après son redémarrage ;
 - les snapshots `03-apache` et `04-blackbox` de la VM `cible` sont créés.
 
-La collecte de ces résultats par Prometheus, les tableaux de bord Grafana et les alertes Alertmanager sont traités dans les sections suivantes.
+Les tableaux de bord Grafana et les alertes Alertmanager sont traités dans les sections suivantes.
