@@ -21,12 +21,8 @@ Thumbs.db
 *.key
 *.pem
 
-01_validation_groupe09.html
-01_validation_groupe09_files/
-02_architecture.html
-02_architecture_files/
-03_creation_vms_files/
-04_prometheus_node_exporter.html
-04_prometheus_node_exporter_files/
+0*_*_files/
+0*_*_.html
+
 Exemple_prof/...html
 Exemple_prof/..._files/
