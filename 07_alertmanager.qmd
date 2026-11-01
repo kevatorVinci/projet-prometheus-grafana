@@ -9,7 +9,7 @@ toc-depth: 3
 ## Installation d’Alertmanager et configuration des notifications
 
 ::: {.callout-note title="Procédure validée dans nos VMs"}
-Cette procédure a été suivie et testée le 1er novembre 2026 sur Debian 13 (trixie), avec Prometheus 2.53.3 et Alertmanager 0.28.1 installés depuis les paquets Debian. Les résultats affichés dans ce document sont ceux obtenus sur nos VMs, sauf pour le test d’Apache (étape 10), encore à valider.
+Cette procédure a été suivie et testée le 1er novembre 2026 sur Debian 13 (trixie), avec Prometheus 2.53.3 et Alertmanager 0.28.1 installés depuis les paquets Debian. Les résultats affichés dans ce document sont ceux obtenus sur nos VMs.
 
 Le canal de notification utilisé est **Discord**, par un webhook.
 :::
@@ -40,7 +40,7 @@ Les tableaux de bord Grafana affichent ces mêmes métriques, mais il faut les c
 | VM | Adresse IP host-only | Service | Port TCP | Rôle dans cette section |
 |---|---|---|---|---|
 | `prometheus` | `192.168.56.10` | Prometheus | `9090` | Évaluer les règles et envoyer les alertes |
-| `prometheus` | `192.168.56.10` | Alertmanager | `9093` | Recevoir les alertes et notifier Discord |
+| `prometheus` | `192.168.56.10` | Alertmanager | `9093` | Recevoir les alertes et notifier Discord (consulté avec `amtool`) |
 | `cible` | `192.168.56.12` | Node Exporter | `9100` | Service arrêté puis redémarré pour le premier test |
 | `cible` | `192.168.56.12` | Apache | `80` | Service arrêté puis redémarré pour le second test |
 | `cible` | `192.168.56.12` | blackbox_exporter | `9115` | Sonde HTTP d’Apache, interrogée par Prometheus |
@@ -53,7 +53,7 @@ flowchart LR
     AM -->|HTTPS 443 via NAT| D["Salon Discord"]
 ```
 
-Alertmanager est installé **sur la même VM que Prometheus** : aucune VM supplémentaire n’est nécessaire. Prometheus contacte Alertmanager par `localhost:9093`, tandis que le navigateur de la machine hôte utilise `192.168.56.10:9093`.
+Alertmanager est installé **sur la même VM que Prometheus** : aucune VM supplémentaire n’est nécessaire. Prometheus contacte Alertmanager par `localhost:9093`.
 
 L’envoi vers Discord passe par l’accès Internet de la VM `prometheus`, c’est-à-dire par sa carte NAT.
 
@@ -135,11 +135,21 @@ OK
 
 #### 4. Vérifier la collecte dans l’interface
 
-Dans le navigateur de la machine hôte, ouvrir `http://192.168.56.10:9090`, puis exécuter :
+Dans le navigateur de la machine hôte, ouvrir la page des requêtes de Prometheus :
+
+```text
+http://192.168.56.10:9090/classic/graph
+```
+
+Puis exécuter :
 
 ```promql
 up{job="node_exporter"}
 ```
+
+::: {.callout-note}
+Le paquet Debian de Prometheus ne fournit que l’ancienne interface web, sous `/classic/`. La page d’accueil `http://192.168.56.10:9090` affiche seulement un message d’explication. Dans ce document, les requêtes se saisissent sur `/classic/graph` et les alertes se consultent sur `/classic/alerts`.
+:::
 
 Deux lignes doivent apparaître, avec la valeur `1` et les étiquettes `machine="prometheus"` et `machine="cible"` définies dans le document `04`.
 
@@ -196,9 +206,7 @@ Le résultat doit notamment contenir :
 Active: active (running)
 ```
 
-<!-- Capture à ajouter :
 ![Service Alertmanager démarré sur la VM prometheus.](images/07_service_alertmanager.png){width=650 fig-align="center"}
--->
 
 #### 3. Relever les versions installées
 
@@ -235,34 +243,30 @@ Résultat attendu :
 OK
 ```
 
-#### 5. Ouvrir l’interface depuis la machine hôte
+#### 5. Consulter les alertes avec amtool
 
-Dans le navigateur de la machine hôte, ouvrir :
+Le paquet Debian d’Alertmanager ne fournit **pas d’interface web** : la page `http://192.168.56.10:9093` affiche seulement un message d’explication. Les alertes reçues se consultent avec l’outil en ligne de commande `amtool`, installé avec le paquet :
 
-```text
-http://192.168.56.10:9093
+```bash
+amtool alert query --alertmanager.url=http://localhost:9093
 ```
 
-L’interface d’Alertmanager doit s’afficher. L’absence d’alerte est normale à ce stade.
-
-::: {.callout-important}
-Dans le navigateur de la machine hôte, utiliser `192.168.56.10`, et non `localhost`.
-:::
+Résultat attendu à ce stade : seule la ligne d’en-tête (`Alertname`, `Starts At`, `Summary`, `State`) s’affiche, car aucune alerte n’a encore été reçue.
 
 ::: {.callout-warning title="En cas de problème"}
-Si le service n’est pas `active (running)`, consulter ses journaux :
+Si le service n’est pas `active (running)`, ou si `amtool` affiche une erreur de connexion, consulter les journaux :
 
 ```bash
 sudo journalctl -u prometheus-alertmanager -n 50 --no-pager
 ```
 
-Si l’accès local fonctionne mais pas l’interface depuis la machine hôte, vérifier que le service écoute sur toutes les interfaces :
+Vérifier aussi que le service écoute sur le port `9093` :
 
 ```bash
 sudo ss -ltnp | grep ':9093'
 ```
 
-Le résultat doit afficher `*:9093`. Vérifier ensuite l’adresse saisie dans le navigateur et le réseau host-only.
+Le résultat doit afficher `*:9093`.
 :::
 
 #### 6. Identifier le compte du service
@@ -335,7 +339,7 @@ Résultat attendu : le message « Test webhook labo » apparaît dans le salon. 
 
 Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
 
-L’URL est enregistrée dans un fichier séparé, lisible uniquement par `root` et par le compte du service. Elle n’apparaîtra donc jamais dans `alertmanager.yml`, ni dans les interfaces web.
+L’URL est enregistrée dans un fichier séparé, lisible uniquement par `root` et par le compte du service. Elle n’apparaîtra donc jamais dans `alertmanager.yml`, ni dans l’API d’Alertmanager.
 
 #### 1. Créer le fichier avec des permissions limitées
 
@@ -486,9 +490,7 @@ Found:
  - 0 templates
 ```
 
-<!-- Capture à ajouter :
 ![Validation de la configuration Alertmanager avec amtool.](images/07_validation_alertmanager.png){width=650 fig-align="center"}
--->
 
 Cette validation ne prouve pas que Discord accepte le webhook : seul le test de panne de l’étape 8 vérifie la livraison réelle.
 
@@ -869,11 +871,15 @@ Résultat attendu :
 "web.external-url":"http://192.168.56.10:9090"
 ```
 
-Dans le navigateur de la machine hôte, ouvrir la page **Alerts** de Prometheus (`http://192.168.56.10:9090/alerts`, ou `/classic/alerts` selon la version). Les règles `NodeExporterCibleDown`, `ApacheDown` et `CollecteSondeHTTPIndisponible` doivent apparaître à l’état **inactive**, en vert.
+Dans le navigateur de la machine hôte, ouvrir la page **Alerts** de Prometheus :
 
-<!-- Capture à ajouter :
+```text
+http://192.168.56.10:9090/classic/alerts
+```
+
+Les règles `NodeExporterCibleDown`, `ApacheDown` et `CollecteSondeHTTPIndisponible` doivent apparaître à l’état **inactive**, en vert.
+
 ![Trois règles chargées et inactives dans Prometheus.](images/07_regle_inactive.png){width=650 fig-align="center"}
--->
 
 ### Étape 8 : tester une panne de Node Exporter
 
@@ -929,9 +935,7 @@ Dans la page **Alerts**, `NodeExporterCibleDown` passe successivement par deux �
 | `Pending` (orange) | L’échec est constaté, mais la durée `for: 1m` n’est pas encore écoulée |
 | `Firing` (rouge) | L’échec a duré une minute : l’alerte est déclenchée et envoyée à Alertmanager |
 
-<!-- Capture à ajouter :
 ![Alerte NodeExporterCibleDown à l’état Firing dans Prometheus.](images/07_alerte_firing.png){width=650 fig-align="center"}
--->
 
 ::: {.callout-warning title="En cas de problème"}
 Si l’alerte ne passe pas à `Pending` :
@@ -944,11 +948,27 @@ Si elle reste à `Pending`, attendre que la minute de `for` soit écoulée.
 
 #### 4. Observer Alertmanager
 
-Ouvrir `http://192.168.56.10:9093`. L’alerte `NodeExporterCibleDown` doit apparaître dès son passage à `Firing`, avec ses étiquettes `instance="192.168.56.12:9100"`, `machine="cible"` et `severity="warning"`.
+Sur la VM `prometheus`, dès que l’alerte est `Firing` dans Prometheus, interroger Alertmanager :
 
-<!-- Capture à ajouter :
+```bash
+amtool alert query --alertmanager.url=http://localhost:9093
+```
+
+L’alerte `NodeExporterCibleDown` doit apparaître sur une ligne, avec son heure de début, son résumé « Collecte Node Exporter impossible sur la VM cible » et l’état `active`.
+
+Faire la capture avant de redémarrer Node Exporter : une fois résolue, l’alerte n’apparaît plus.
+
+::: {.callout-tip}
+L’option `-o extended` affiche en plus les étiquettes, les annotations et le lien vers Prometheus :
+
+```bash
+amtool alert query -o extended --alertmanager.url=http://localhost:9093
+```
+
+La sortie est très large : agrandir la fenêtre du terminal pour la lire. Le lien affiché doit commencer par `http://192.168.56.10:9090/graph?...`, ce qui confirme la prise en compte de `--web.external-url`.
+:::
+
 ![Alerte reçue par Alertmanager.](images/07_alerte_alertmanager.png){width=650 fig-align="center"}
--->
 
 ::: {.callout-warning title="En cas de problème"}
 Si l’alerte est `Firing` dans Prometheus mais absente d’Alertmanager, vérifier sur la VM `prometheus` que la destination est bien déclarée, puis consulter les journaux de Prometheus :
@@ -971,9 +991,7 @@ Une dizaine de secondes plus tard (`group_wait`), un message doit apparaître da
 
 Le message reprend les étiquettes (`alertname`, `instance`, `job`, `machine`, `severity`), les annotations `summary` et `description`, et un lien **Source** vers le graphique Prometheus de l’alerte. Ce lien doit commencer par `http://192.168.56.10:9090/graph?...` et s’ouvrir depuis la machine hôte.
 
-<!-- Capture à ajouter, sans montrer d’information personnelle :
 ![Notification de panne reçue dans Discord.](images/07_notification_panne.png){width=650 fig-align="center"}
--->
 
 ::: {.callout-important}
 Attendre la réception du message de panne avant de passer à l’étape suivante.
@@ -987,7 +1005,7 @@ sudo journalctl -u prometheus-alertmanager -n 50 --no-pager | grep -i -E 'discor
 curl -sI https://discord.com | head -n 1
 ```
 
-Vérifier aussi qu’aucun silence n’est actif dans l’interface d’Alertmanager, et que le webhook fonctionne avec le test de l’étape 3.4. Une URL mal collée (guillemets, espace, URL tronquée) se corrige en rouvrant le fichier de l’étape 4. Masquer toute URL de webhook avant de partager des journaux.
+Vérifier aussi qu’aucun silence n’est actif (`amtool silence query --alertmanager.url=http://localhost:9093` ne doit rien lister), et que le webhook fonctionne avec le test de l’étape 3.4. Une URL mal collée (guillemets, espace, URL tronquée) se corrige en rouvrant le fichier de l’étape 4. Masquer toute URL de webhook avant de partager des journaux.
 
 Si le lien **Source** commence par `http://prometheus:9090`, l’option `--web.external-url` de l’étape 7.6 n’est pas prise en compte.
 :::
@@ -1029,9 +1047,7 @@ Grâce à `send_resolved: true`, un second message arrive dans Discord, avec une
 
 Ce message peut attendre le prochain `group_interval` (une minute au maximum) : il n’est pas forcément immédiat.
 
-<!-- Capture à ajouter :
 ![Notification de rétablissement reçue dans Discord.](images/07_notification_retablissement.png){width=650 fig-align="center"}
--->
 
 ::: {.callout-important}
 Redémarrer Node Exporter à la fin du test, même si une vérification a échoué, et vérifier son état `active` avant de quitter la VM.
@@ -1085,9 +1101,7 @@ Les deux autres règles doivent rester inactives :
 - `CollecteSondeHTTPIndisponible`, car blackbox_exporter répond toujours (`up{job="blackbox_apache"}` reste à `1`) ;
 - `NodeExporterCibleDown`, car la VM est toujours collectée.
 
-<!-- Capture à ajouter :
 ![Alerte ApacheDown à l’état Firing dans Prometheus.](images/07_alerte_apache_firing.png){width=650 fig-align="center"}
--->
 
 ::: {.callout-warning title="En cas de problème"}
 Si `ApacheDown` reste inactive :
@@ -1101,14 +1115,12 @@ Si `ApacheDown` reste inactive :
 Un message doit apparaître dans `#alertes-labo`, avec le titre :
 
 ```text
-[FIRING:1] ApacheDown http://localhost (blackbox_apache critical)
+[FIRING:1] ApacheDown http://localhost/ (blackbox_apache critical)
 ```
 
-L’instance affichée est `http://localhost`, c’est-à-dire l’adresse testée par blackbox_exporter depuis la VM `cible` (voir le document `05`).
+L’instance affichée est `http://localhost` (Discord la transforme en lien `http://localhost/`), c’est-à-dire l’adresse testée par blackbox_exporter depuis la VM `cible` (voir le document `05`).
 
-<!-- Capture à ajouter :
 ![Notification ApacheDown reçue dans Discord.](images/07_notification_apache_panne.png){width=650 fig-align="center"}
--->
 
 #### 5. Redémarrer Apache
 
@@ -1125,9 +1137,7 @@ active
 
 `probe_success` revient à `1`, la règle `ApacheDown` redevient inactive, puis un message `[RESOLVED] ApacheDown` arrive dans Discord.
 
-<!-- Capture à ajouter :
 ![Notification de rétablissement d’Apache dans Discord.](images/07_notification_apache_retablissement.png){width=650 fig-align="center"}
--->
 
 ::: {.callout-important}
 Redémarrer Apache à la fin du test, même si une vérification a échoué, et vérifier son état `active` avant de quitter la VM.
@@ -1157,7 +1167,7 @@ lecture refusée
 
 À comparer avec le test de l’étape 4, où le compte `prometheus` obtenait `lecture autorisée`.
 
-#### 2. Vérifier que l’URL n’apparaît pas dans l’interface
+#### 2. Vérifier que l’URL n’apparaît pas dans l’API
 
 L’API d’Alertmanager affiche sa configuration à toute personne qui accède au port `9093`. Vérifier que seul le chemin du fichier apparaît :
 
@@ -1173,11 +1183,9 @@ webhook_url_file: /etc/prometheus/discord_webhook\n    title: ...
 
 L’URL `https://discord.com/api/webhooks/...` ne doit pas apparaître. C’est l’intérêt de `webhook_url_file` par rapport à `webhook_url`.
 
-<!-- Capture à ajouter :
 ![Lecture du webhook refusée au compte nobody.](images/07_test_permissions_webhook.png){width=650 fig-align="center"}
--->
 
-Ce test porte uniquement sur le secret. L’interface d’Alertmanager reste accessible sans authentification sur le réseau host-only (voir « Résultat attendu et limites »).
+Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessible sans authentification sur le réseau host-only (voir « Problèmes courants »).
 
 ### Étape 12 : tableau de vérification
 
@@ -1186,7 +1194,7 @@ Ce test porte uniquement sur le secret. L’interface d’Alertmanager reste acc
 | Version du système | Version relevée | Réussi : Debian GNU/Linux 13 (trixie) |
 | `prometheus-alertmanager --version` | Version 0.26 ou plus récente | Réussi : 0.28.1 (Prometheus 2.53.3) |
 | Service `prometheus-alertmanager` | `active (running)` | Réussi : service actif, `/-/ready` répond `OK` |
-| Interface sur `192.168.56.10:9093` | Accessible depuis la machine hôte | Réussi : interface affichée |
+| `amtool alert query` | Alerte affichée pendant la panne | Réussi : `NodeExporterCibleDown`, état `active` |
 | Permissions du webhook | `640 root:prometheus`, lisible par `prometheus` | Réussi |
 | `amtool check-config` | `SUCCESS` | Réussi : 1 récepteur trouvé |
 | `promtool check rules` et `check config` | `SUCCESS`, 3 règles | Réussi |
@@ -1196,9 +1204,9 @@ Ce test porte uniquement sur le secret. L’interface d’Alertmanager reste acc
 | Transmission | Alerte présente dans Alertmanager | Réussi |
 | Notification de panne Node Exporter | Message `[FIRING:1] NodeExporterCibleDown` dans Discord | Réussi : reçu environ une minute et demie après l’arrêt |
 | Rétablissement Node Exporter | `up` à `1`, message `[RESOLVED]` | Réussi |
-| Lien « Source » | Lien vers `192.168.56.10:9090` | Échec au premier test (`http://prometheus:9090`), corrigé par `--web.external-url` |
-| Arrêt d’Apache | `probe_success` à `0`, message `[FIRING:1] ApacheDown` | À compléter |
-| Rétablissement d’Apache | `probe_success` à `1`, message `[RESOLVED] ApacheDown` | À compléter |
+| Lien « Source » | Lien vers `192.168.56.10:9090` | Réussi avec `--web.external-url` (sans cette option : `http://prometheus:9090`) |
+| Arrêt d’Apache | `probe_success` à `0`, message `[FIRING:1] ApacheDown` | Réussi : `ApacheDown` en `Firing`, les deux autres règles inactives, message reçu |
+| Rétablissement d’Apache | `probe_success` à `1`, message `[RESOLVED] ApacheDown` | Réussi : message reçu |
 | Lecture du webhook par `nobody` | Refusée | Réussi : lecture refusée |
 | URL absente de `/api/v2/status` | Seul `webhook_url_file` visible | Réussi |
 | Snapshots `05-alertmanager` | Présents sur les trois VM | Réussi |
@@ -1233,9 +1241,7 @@ Conserver également les snapshots précédents.
 Le snapshot de la VM `prometheus` contient le fichier du webhook. Ne pas partager ce snapshot tel quel : vider le fichier ou révoquer le webhook dans Discord avant de transmettre la VM.
 :::
 
-<!-- Capture à ajouter :
 ![Snapshot 05-alertmanager dans VirtualBox.](images/07_snapshot_alertmanager.png){width=650 fig-align="center"}
--->
 
 ### Problèmes courants
 
@@ -1274,7 +1280,7 @@ sudo journalctl -u prometheus -n 50 --no-pager
 ::: {.callout-warning}
 Cette configuration est destinée au réseau privé du laboratoire.
 
-L’interface d’Alertmanager n’a pas d’authentification : toute machine du réseau host-only peut consulter les alertes ou créer un silence sur le port `9093`. Ne pas ajouter de redirection NAT ni exposer ce port publiquement.
+L’API d’Alertmanager n’a pas d’authentification : toute machine du réseau host-only peut consulter les alertes ou créer un silence sur le port `9093`. Ne pas ajouter de redirection NAT ni exposer ce port publiquement.
 :::
 
 ### Résultat attendu
@@ -1285,7 +1291,7 @@ L’interface d’Alertmanager n’a pas d’authentification : toute machine du
 - Prometheus charge les règles `NodeExporterCibleDown`, `ApacheDown` et `CollecteSondeHTTPIndisponible`, et transmet les alertes à Alertmanager ;
 - une panne du Node Exporter de `cible` ou d’Apache provoque un message `[FIRING]` dans Discord en moins de deux minutes ;
 - le retour à la normale provoque un message `[RESOLVED]` ;
-- l’URL du webhook est protégée et n’apparaît dans aucune interface ;
+- l’URL du webhook est protégée et n’apparaît pas dans l’API d’Alertmanager ;
 - les snapshots `05-alertmanager` des trois VM sont créés.
 
 Prometheus et Alertmanager partageant la VM `prometheus`, une panne de cette VM ne peut pas être notifiée. L’envoi dépend aussi de l’accès Internet de la VM et du service Discord.
