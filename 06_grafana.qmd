@@ -513,4 +513,4 @@ Les deux résultats permettent de vérifier si les données arrivent bien dans P
 - le panneau Apache passe à `DOWN` lorsque le service est arrêté et revient à `UP` après son redémarrage ;
 - le snapshot `05-grafana` est créé.
 
-Les notifications en cas de panne sont traitées dans la section `07_alertmanager.qmd`.
+Les notifications en cas de panne sont traitées dans la section `07_alertmanager.qmd`. 
