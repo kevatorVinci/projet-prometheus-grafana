@@ -1,0 +1,2106 @@
+---
+title: "Infrastructure de supervision avec Prometheus et Grafana sous Debian / VirtualBox — Groupe 09"
+subtitle: "Prometheus, Node Exporter, Apache, blackbox_exporter, Grafana et Alertmanager"
+author:
+  - Marouane Aarrass
+  - Kévin Akator
+  - Fodé Bangura
+  - Jordi van Cuijlenborg
+date: today
+lang: fr
+format:
+  html:
+    toc: true
+    toc-title: "Sommaire"
+    toc-depth: 3
+    number-sections: true
+    code-copy: true
+    mermaid:
+      theme: neutral
+---
+
+**Groupe 09**
+
+---
+
+## Introduction
+
+### Objectif
+
+Le projet met en place une infrastructure de supervision sur trois machines virtuelles Debian sous VirtualBox. Prometheus collecte les métriques système exposées par Node Exporter ; blackbox_exporter vérifie la disponibilité HTTP d'Apache sur la VM cible. Grafana est prévu pour visualiser les données et Alertmanager pour gérer les notifications ; ces deux briques sont en cours de finalisation par le groupe.
+
+### Contexte et problématique
+
+La disponibilité d'une machine ne garantit pas celle de l'application qu'elle héberge. Node Exporter décrit l'état du système (processeur, mémoire, disque et réseau), mais ne détecte pas à lui seul l'arrêt du serveur web. Le projet associe donc collecte système et sonde HTTP, dans un réseau privé de laboratoire, afin de distinguer une panne de l'hôte d'une panne du service.
+
+Le sujet a été accepté selon le formulaire de validation fourni. Les remarques de validation suggéraient notamment blackbox_exporter et la notification par Alertmanager comme éléments différenciants.
+
+### Éléments inédits
+
+L'élément inédit documenté est **blackbox_exporter** : Prometheus lui demande une sonde HTTP, et celui-ci teste Apache puis expose le résultat, notamment `probe_success`. Alertmanager et une notification par **Discord** sont prévus dans la suite du projet.
+
+## Configuration réseau VirtualBox
+
+Les trois VM possèdent deux adaptateurs : le premier en **NAT**, pour l'accès Internet et l'installation des paquets ; le second en **Réseau privé hôte (host-only)**, pour les échanges du laboratoire. Le réseau host-only est `192.168.56.0/24`, avec l'adresse hôte `192.168.56.1`, le masque `255.255.255.0` et DHCP désactivé. Les IP des VM sont statiques.
+
+| VM | Rôle | IP host-only | RAM | Disque | Ports pertinents |
+|---|---|--:|--:|--:|---|
+| `prometheus` | Prometheus, Node Exporter, Alertmanager | `192.168.56.10` | 1,5 Go | 10 Go | SSH 22, Prometheus 9090, Node Exporter 9100, Alertmanager 9093 |
+| `grafana` | Grafana | `192.168.56.11` | 1 Go | 10 Go | SSH 22, Grafana 3000 |
+| `cible` | Apache, Node Exporter, blackbox_exporter | `192.168.56.12` | 1 Go | 10 Go | SSH 22, Apache 80, Node Exporter 9100, blackbox_exporter 9115 |
+
+Dans VirtualBox, créer une fois l'adaptateur host-only et régler l'hôte sur `192.168.56.1/24`, DHCP désactivé. Pour chacune des VM éteintes, configurer **Adaptateur 1 : NAT** et **Adaptateur 2 : Host-only Adapter** en choisissant ce même réseau. Les noms d'interfaces Linux peuvent varier ; les identifier avec `ip -br a` avant toute modification. La carte NAT reçoit son adresse via DHCP ; ne pas ajouter de passerelle à la carte host-only. La procédure détaillée, captures comprises, se trouve en @sec-creation-vms.
+
+## Architecture
+
+### Schéma d'architecture
+
+```{mermaid}
+flowchart LR
+  H[Machine hôte<br/>192.168.56.1] -->|HTTP :9090| P
+  H -->|HTTP :3000| G
+  subgraph NET[Host-only 192.168.56.0/24; chaque VM dispose aussi d'une carte NAT]
+    subgraph VMP[VM prometheus — 192.168.56.10]
+      P[Prometheus :9090]
+      NP[Node Exporter :9100]
+      AM[Alertmanager :9093]
+    end
+    subgraph VMC[VM cible — 192.168.56.12]
+      NC[Node Exporter :9100]
+      BB[blackbox_exporter :9115]
+      AP[Apache :80]
+    end
+    subgraph VMG[VM grafana — 192.168.56.11]
+      G[Grafana :3000]
+    end
+  end
+  P -->|scrape /metrics :9100| NP
+  P -->|scrape /metrics :9100| NC
+  P -->|scrape /probe :9115| BB
+  BB -->|sonde HTTP :80| AP
+  G -.->|requêtes PromQL :9090| P
+  P -.->|alertes :9093| AM
+  AM -.->|notification| D[Discord — canal de notification]
+```
+
+Les lignes pleines représentent les collectes et services documentés en section 5. Les lignes pointillées représentent les flux Grafana et Alertmanager, en cours de finalisation. Prometheus fonctionne en mode pull ; Grafana n'interroge pas directement les exporters.
+
+### Tableau des composants
+
+| Composant | VM | IP | Port(s) | Rôle |
+|---|---|---|---|---|
+| Prometheus | `prometheus` | `192.168.56.10` | 9090 | Collecte et stockage des métriques ; interface web |
+| Node Exporter | `prometheus`, `cible` | `.10`, `.12` | 9100 | Expose les métriques système de ces deux VM |
+| Apache | `cible` | `192.168.56.12` | 80 | Serveur web surveillé |
+| blackbox_exporter | `cible` | `192.168.56.12` | 9115 | Sonde HTTP ; expose `/probe` à Prometheus |
+| Grafana | `grafana` | `192.168.56.11` | 3000 | Visualisation des métriques |
+| Alertmanager | `prometheus` | `192.168.56.10` | 9093 | Gestion et envoi des alertes |
+| Discord | Canal externe | — | — | Canal de notification d'Alertmanager |
+
+## Diagramme au choix
+
+```{mermaid}
+sequenceDiagram
+  participant P as Prometheus (.10:9090)
+  participant BE as blackbox_exporter (cible .12:9115)
+  participant AP as Apache (cible .12:80)
+  participant NP as Node Exporter (prometheus .10:9100)
+  participant NC as Node Exporter (cible .12:9100)
+  P->>BE: GET /probe?target=http://localhost&module=http_2xx
+  BE->>AP: Sonde HTTP vers localhost:80
+  AP-->>BE: Réponse HTTP (200 si disponible)
+  BE-->>P: Métriques de sonde, dont probe_success
+  P->>NP: Scrape /metrics (toutes les 15 s)
+  NP-->>P: Métriques système
+  P->>NC: Scrape /metrics (toutes les 15 s)
+  NC-->>P: Métriques système
+```
+
+Ce diagramme de séquence complète la vue des machines en montrant l'ordre des échanges. Le job Blackbox utilise `http://localhost` comme service cible parce que blackbox_exporter et Apache sont tous deux sur la VM `cible` ; Prometheus, lui, interroge l'exporter à `192.168.56.12:9115`. Les collectes Node Exporter utilisent le port 9100.
+
+## Installation et déploiement
+
+### Prérequis
+
+- [ ] VirtualBox installé sur la machine hôte (Windows dans cette documentation)
+- [ ] Image ISO Debian téléchargée depuis [debian.org](https://www.debian.org/distrib/netinst). Pour ce projet, nous utilisons l'image d'installation réseau **Debian 13.7.0, architecture amd64** : `debian-13.7.0-amd64-netinst.iso`
+- [ ] Un dossier avec suffisamment d'espace disque (environ 30 Go pour les trois VM)
+- [ ] Accès root ou sudo sur toutes les VM
+- [ ] Snapshot VirtualBox pris avant chaque étape majeure
+
+::: {.callout-note}
+Cette documentation a été réalisée sous **Windows**. Les noms de certains éléments (par exemple `VirtualBox Host-Only Ethernet Adapter`) et l'utilisation de PuTTY sont propres à Windows.
+
+Sous Linux ou macOS, le réseau host-only s'appelle généralement `vboxnet0`, et la connexion SSH se fait avec la commande `ssh` dans un terminal.
+:::
+
+### Création des VM, réseau host-only et NAT (sur la machine hôte et les trois VM) {#sec-creation-vms}
+
+**Pourquoi :** fournir les trois hôtes Debian dont l'infrastructure a besoin, reliés entre eux par un réseau privé et à Internet par NAT. Chaque membre applique les mêmes étapes pour sa propre VM, en changeant uniquement le nom, la RAM et l'adresse IP.
+
+#### Étape 1 : créer le réseau host-only (une seule fois, sur l'hôte)
+
+Le réseau host-only est partagé par les trois VM. Il se crée une seule fois sur la machine hôte.
+
+1. Dans VirtualBox, ouvrir **Outils** puis **Network** (ou *Fichier > Gestionnaire de réseau hôte* selon la version).
+2. Onglet **Réseaux hôtes uniquement** (*Host-only Networks*) : créer un réseau si aucun n'existe.
+3. Vérifier ces valeurs :
+
+| Paramètre | Valeur |
+|---|---|
+| Adresse IPv4 de l'hôte | `192.168.56.1` |
+| Masque | `255.255.255.0` |
+| Serveur DHCP | **Désactivé** (les IP sont fixes) |
+
+![Gestionnaire de réseau VirtualBox : réseau host-only 192.168.56.0/24.](images/03_creation_reseau_host_only.png){width=450}
+
+#### Étape 2 : créer les machines virtuelles
+
+Répéter cette étape pour chacune des trois VM : `prometheus`, `grafana` et `cible`.
+
+1. Dans VirtualBox, cliquer sur **Nouvelle**.
+2. Renseigner le nom de la VM et sélectionner le dossier dans lequel les machines virtuelles seront enregistrées.
+3. Dans **ISO Image**, sélectionner le fichier `debian-13.7.0-amd64-netinst.iso`. Vérifier les valeurs détectées :
+   - **OS** : Linux ;
+   - **OS Distribution** : Debian ;
+   - **OS Version** : Debian 13 Trixie (64-bit).
+4. Décocher **Proceed with Unattended Installation** pour installer Debian manuellement.
+
+![Création de la VM prometheus : nom, emplacement et sélection de l'ISO Debian.](images/03_vbox_vm_creation.png){width=450}
+
+##### Matériel virtuel
+
+Ouvrir **Specify virtual hardware** et appliquer les valeurs suivantes :
+
+| Paramètre | prometheus | grafana | cible |
+|---|---|---|---|
+| RAM (MB) | 1536 | 1024 | 1024 |
+| Processeurs | 1 | 1 | 1 |
+
+![Configuration du matériel virtuel de la VM prometheus.](images/03_vbox_virtual_hardware.png){width=450}
+
+##### Disque virtuel
+
+Ouvrir **Specify virtual hard disk** :
+
+- Créer un nouveau disque virtuel de **10 GB** pour chaque VM.
+- Choisir le format **VDI**, si proposé.
+- Laisser **Pre-allocate Full Size** décoché pour utiliser un disque alloué dynamiquement.
+- Vérifier que le disque sera enregistré dans le dossier choisi précédemment.
+
+![Configuration du disque virtuel de la VM prometheus.](images/03_vbox_virtual_hard_disk.png){width=450}
+
+Cliquer sur **Finish**, sans démarrer la VM : les cartes réseau seront configurées à l'étape suivante.
+
+#### Étape 3 : configurer les deux cartes réseau
+
+Effectuer cette configuration sur chacune des trois VM, lorsqu'elles sont éteintes.
+
+Dans VirtualBox, sélectionner la VM, cliquer sur **Configuration**, puis ouvrir **Réseau**. Passer en mode **Expert** si nécessaire pour afficher les différents adaptateurs.
+
+##### Carte 1 : accès Internet avec NAT
+
+Dans l'onglet **Adapter 1** :
+
+1. Cocher **Activer l'interface réseau**.
+2. Dans **Attached to**, sélectionner **NAT**.
+3. Vérifier que **Virtual Cable Connected** est coché.
+
+##### Carte 2 : communication sur le réseau privé
+
+Dans l'onglet **Adapter 2** :
+
+1. Cocher **Activer l'interface réseau**.
+2. Dans **Attached to**, sélectionner **Host-only Adapter** (*Réseau privé hôte*).
+3. Dans **Name**, sélectionner `VirtualBox Host-Only Ethernet Adapter`, configuré à l'étape 1.
+4. Vérifier que **Virtual Cable Connected** est coché.
+
+::: {layout-ncol=2}
+![Carte 1 : configuration NAT.](images/03_adapter1_nat.png)
+
+![Carte 2 : configuration host-only.](images/03_adapter2_hostonly.png)
+:::
+
+Cliquer sur **OK** pour enregistrer les paramètres.
+
+Les trois VM doivent utiliser la configuration suivante :
+
+| VM | Carte 1 | Carte 2 |
+|---|---|---|
+| `prometheus` | NAT | Réseau privé hôte |
+| `grafana` | NAT | Réseau privé hôte |
+| `cible` | NAT | Réseau privé hôte |
+
+Sélectionner le même réseau privé hôte pour les trois VM. Les adresses IP statiques seront configurées dans Debian à l'étape 5.
+
+#### Étape 4 : installer Debian
+
+Effectuer cette installation sur chacune des trois VM : `prometheus`, `grafana` et `cible`.
+
+##### Démarrer l'installation
+
+1. Vérifier que l'ISO Debian netinst est montée dans le lecteur optique de la VM.
+
+::: {.callout-note}
+Avant de démarrer la VM, ouvrir ses paramètres dans VirtualBox, puis aller dans `Stockage`.
+
+Vérifier que le nom de l'ISO Debian netinst apparaît sous le contrôleur IDE, comme sur la capture ci-dessous, et non la mention `Vide`.
+
+Si l'ISO est déjà présente, aucune modification n'est nécessaire. Sinon, sélectionner le lecteur optique, puis utiliser l'icône du disque à droite pour choisir le fichier ISO.
+
+![Configuration du lecteur optique avec l'ISO Debian.](images/03_ISO_Debian.png){width=450}
+:::
+
+2. Cliquer sur `OK` pour fermer les paramètres, puis démarrer la VM.
+3. Dans le menu de démarrage, choisir `Install` pour utiliser le mode texte, puis appuyer sur `Entrée`.
+4. Choisir la langue `Français`, le pays `Belgique` et la disposition correspondant au clavier utilisé.
+
+::: {.callout-tip}
+Dans l'installateur :
+
+- utiliser les flèches pour se déplacer dans les listes ;
+- utiliser `Tab` pour atteindre les boutons comme `<Continuer>` ;
+- utiliser `Espace` pour cocher ou décocher une option ;
+- utiliser `Entrée` pour valider.
+:::
+
+##### Choisir l'interface réseau
+
+1. Laisser l'installateur détecter le matériel réseau.
+2. Si plusieurs interfaces sont proposées, sélectionner `enp0s3` comme interface réseau principale pour l'installation de ce laboratoire.
+3. Appuyer sur `Entrée`.
+4. Laisser l'installateur configurer automatiquement le réseau.
+
+::: {.callout-note}
+Dans la configuration prévue pour ce laboratoire, `enp0s3` correspond à l'interface utilisée pour accéder à Internet pendant l'installation.
+
+Si une seule interface est détectée, l'installateur peut la sélectionner automatiquement sans afficher cet écran.
+
+La configuration de l'adresse IP statique sera réalisée après l'installation.
+:::
+
+##### Configurer le nom de la machine
+
+1. Lorsque l'installateur demande le nom de la machine, saisir celui de la VM en cours d'installation :
+
+   | Rôle de la VM | Nom de la machine |
+   |---|---|
+   | Serveur Prometheus | `prometheus` |
+   | Serveur Grafana | `grafana` |
+   | Machine cible | `cible` |
+
+2. Valider avec `<Continuer>`.
+3. Lorsque le nom de domaine est demandé, laisser le champ vide si aucun domaine n'est prévu pour le laboratoire.
+4. Valider avec `<Continuer>`.
+
+##### Créer l'utilisateur standard et activer l'administration avec sudo
+
+Pour ce laboratoire, laisser le mot de passe `root` vide et utiliser un utilisateur standard disposant des droits d'administration avec `sudo`.
+
+1. À l'écran du mot de passe `root`, laisser le champ vide, puis sélectionner `<Continuer>`.
+2. Si une confirmation du mot de passe `root` est demandée, la laisser également vide.
+3. À l'écran de création de l'utilisateur, saisir un nom complet, par exemple :
+
+   ```text
+   Administrateur du laboratoire
+   ```
+
+4. Choisir ensuite un identifiant de connexion simple, par exemple :
+
+   ```text
+   adminlab
+   ```
+
+5. Définir un mot de passe personnel et suffisamment robuste.
+6. Saisir une seconde fois ce mot de passe pour le confirmer.
+7. Valider avec `<Continuer>`.
+
+::: {.callout-warning}
+Retenir et conserver en lieu sûr :
+
+- l'identifiant de connexion, par exemple `adminlab` ;
+- le mot de passe associé.
+
+Le nom complet et l'identifiant de connexion sont deux champs différents. Pour se connecter à Debian ou par SSH, utiliser l'identifiant de connexion.
+
+Le mot de passe de cet utilisateur servira également à autoriser les commandes exécutées avec `sudo`.
+
+Ne pas publier le mot de passe dans le rapport, dans une capture d'écran ou dans un dépôt Git.
+:::
+
+::: {.callout-note}
+Il est possible d'utiliser le même identifiant, par exemple `adminlab`, sur les trois VM pour simplifier le laboratoire.
+
+Le nom de la machine reste différent : `prometheus`, `grafana` ou `cible`.
+:::
+
+##### Partitionner le disque virtuel
+
+::: {.callout-warning}
+Cette opération efface les données du disque sélectionné. Vérifier qu'il s'agit bien du disque virtuel de la VM, identifié comme `VBOX HARDDISK`.
+:::
+
+1. Choisir `Assisté — utiliser un disque entier`.
+2. Sélectionner le disque virtuel `/dev/sda`, identifié comme `VBOX HARDDISK`.
+3. Choisir le schéma :
+
+   ```text
+   Tout dans une seule partition (recommandé pour les débutants)
+   ```
+
+4. Appuyer sur `Entrée`.
+5. Vérifier le récapitulatif, puis sélectionner :
+
+   ```text
+   Terminer le partitionnement et appliquer les changements
+   ```
+
+6. Appuyer sur `Entrée`.
+7. À la demande de confirmation de l'écriture des modifications sur le disque, sélectionner `Oui`, puis appuyer sur `Entrée`.
+8. Attendre la fin de l'installation du système de base.
+
+::: {.callout-note}
+Il est normal de voir une partition appelée `/dev/sda1` dans le récapitulatif :
+
+- `/dev/sda` désigne le disque entier ;
+- `/dev/sda1` désigne la première partition de ce disque.
+
+Le choix « Tout dans une seule partition » ne signifie pas qu'aucune partition technique supplémentaire, comme une zone d'échange, ne peut être créée.
+:::
+
+##### Configurer le téléchargement des paquets
+
+Cette étape se déroule avant la sélection des logiciels.
+
+1. À la question proposant d'analyser un autre support d'installation, choisir `Non`, puis appuyer sur `Entrée`.
+2. Si l'installateur demande d'utiliser un miroir réseau, choisir `Oui`.
+3. Choisir `Belgique` comme pays du miroir.
+4. Dans la liste des miroirs Debian, sélectionner :
+
+   ```text
+   deb.debian.org
+   ```
+
+5. Appuyer sur `Entrée`.
+6. À l'écran `Mandataire HTTP` ou `Informations sur le mandataire HTTP`, laisser le champ complètement vide si le réseau n'utilise pas de proxy.
+7. Sélectionner `<Continuer>`, puis appuyer sur `Entrée`.
+8. Attendre la configuration du gestionnaire de paquets et le téléchargement des informations nécessaires.
+9. À la question concernant l'étude statistique d'utilisation des paquets (`popularity-contest`), choisir `Non`, puis appuyer sur `Entrée`.
+
+::: {.callout-note}
+Le nom du miroir est `deb.debian.org`.
+
+Le champ du mandataire HTTP doit rester vide dans ce laboratoire si aucun proxy n'a été configuré. Ne pas y saisir `Non`, l'adresse du miroir ou l'adresse IP de la VM.
+:::
+
+##### Sélectionner les logiciels
+
+1. Dans la liste des logiciels, se placer sur `environnement de bureau Debian`.
+2. Appuyer sur `Espace` pour décocher cette option si elle est cochée.
+3. Décocher également tout environnement graphique éventuellement sélectionné : GNOME, Xfce, KDE Plasma, etc.
+4. Cocher uniquement les deux options suivantes :
+
+   ```text
+   [*] serveur SSH
+   [*] utilitaires usuels du système
+   ```
+
+5. Vérifier que les autres options sont décochées, notamment `serveur web`.
+6. Appuyer sur `Tab` pour sélectionner `<Continuer>`, puis sur `Entrée`.
+7. Attendre la fin de l'installation des logiciels.
+
+::: {.callout-note}
+Une case `[*]` est cochée ; une case `[ ]` est décochée.
+
+Il n'y a pas d'interface graphique : cela économise de la RAM et l'administration se fait en ligne de commande, depuis la console de la VM ou par SSH.
+
+Les logiciels propres au laboratoire seront installés dans les étapes suivantes.
+:::
+
+##### Installer GRUB
+
+1. À la question suivante, sélectionner `Oui`, puis appuyer sur `Entrée` :
+
+   ```text
+   Installer le programme de démarrage GRUB sur le disque principal ?
+   ```
+
+2. À l'écran de sélection du périphérique, choisir le disque virtuel :
+
+   ```text
+   /dev/sda (ata-VBOX_HARDDISK...)
+   ```
+
+3. Appuyer sur `Entrée`.
+4. Attendre la fin de l'installation.
+
+::: {.callout-warning}
+À cette étape, sélectionner le disque entier `/dev/sda`, et non une partition comme `/dev/sda1`.
+
+La présence de `/dev/sda1` dans le partitionnement est normale. C'est uniquement le choix de la destination de GRUB qui doit ici porter sur le disque entier.
+:::
+
+##### Vérifier le retrait de l'ISO et redémarrer
+
+1. Lorsque l'installation est terminée, sélectionner `<Continuer>` pour redémarrer la VM. L'installateur éjecte normalement l'ISO automatiquement avant le redémarrage.
+2. Vérifier dans VirtualBox, dans `Paramètres → Stockage`, que le lecteur optique affiche `Vide`.
+3. Si le lecteur affiche déjà `Vide`, ne rien modifier : l'ISO a bien été retirée.
+
+::: {.callout-note}
+Le retrait de l'ISO est normalement automatique à la fin de l'installation. Il suffit de vérifier que le lecteur optique est vide.
+
+Debian est désormais installé sur le disque virtuel de la VM : il n'est pas nécessaire de remettre l'ISO pour démarrer.
+:::
+
+::: {.callout-tip}
+Si l'ISO est encore présente ou si la VM redémarre sur le menu d'installation Debian, ne pas recommencer l'installation.
+
+Retirer l'ISO depuis `Périphériques → Lecteurs optiques → Retirer le disque du lecteur virtuel`, puis redémarrer la VM.
+:::
+
+##### Vérifier le premier démarrage
+
+1. Attendre l'invite de connexion, par exemple :
+
+   ```text
+   prometheus login:
+   ```
+
+2. Saisir l'identifiant créé pendant l'installation, par exemple :
+
+   ```text
+   adminlab
+   ```
+
+3. Appuyer sur `Entrée`.
+4. Saisir le mot de passe de cet utilisateur, puis appuyer sur `Entrée`.
+
+::: {.callout-note}
+Aucun caractère ne s'affiche pendant la saisie du mot de passe, pas même des astérisques. C'est normal.
+:::
+
+5. Vérifier le nom de la machine :
+
+   ```bash
+   hostname
+   ```
+
+6. Le résultat doit correspondre à la VM : `prometheus`, `grafana` ou `cible`.
+7. Vérifier les droits d'administration :
+
+   ```bash
+   sudo whoami
+   ```
+
+8. Si un mot de passe est demandé, saisir celui de l'utilisateur standard.
+9. Le résultat attendu est :
+
+   ```text
+   root
+   ```
+
+L'installation de Debian est terminée. Passer ensuite à la configuration de l'adresse IP statique.
+
+#### Étape 5 : configurer l'adresse IP statique
+
+La carte NAT reçoit son adresse automatiquement par DHCP. La carte host-only doit être configurée avec une adresse IP statique pour permettre la communication entre les VM du laboratoire.
+
+Effectuer cette configuration sur chacune des trois VM : `prometheus`, `grafana` et `cible`.
+
+##### 1. Identifier le nom des interfaces
+
+Dans le terminal de la VM, saisir :
+
+```bash
+ip -br a
+```
+
+Exemple de résultat avant la configuration :
+
+```text
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+enp0s3           UP             10.0.2.15/24
+enp0s8           DOWN
+```
+
+Dans cet exemple :
+
+- `lo` est l'interface locale : ne pas la modifier ;
+- `enp0s3` est la carte NAT : elle possède déjà une adresse, ici `10.0.2.15/24` ;
+- `enp0s8` est la carte host-only : elle ne possède pas encore d'adresse IP.
+
+C'est donc `enp0s8` qu'il faut configurer dans cet exemple.
+
+::: {.callout-note}
+Le nom des interfaces peut varier : utiliser celui réellement affiché sur la VM.
+
+Une interface host-only sans adresse peut apparaître avec l'état `DOWN` ou `UP`. Elle peut également posséder une adresse attribuée automatiquement si le DHCP du réseau host-only est activé.
+
+En cas de doute, vérifier la correspondance des cartes dans les paramètres réseau de VirtualBox avant de modifier la configuration.
+:::
+
+##### 2. Ouvrir le fichier de configuration
+
+Saisir :
+
+```bash
+sudo nano /etc/network/interfaces
+```
+
+Si un mot de passe est demandé, saisir celui de l'utilisateur standard, puis appuyer sur `Entrée`.
+
+::: {.callout-note}
+Pendant la saisie du mot de passe, aucun caractère ne s'affiche : c'est normal.
+:::
+
+Le fichier s'ouvre dans l'éditeur Nano.
+
+À partir de ce moment, le texte saisi est écrit dans le fichier : il ne s'agit plus de commandes exécutées dans le terminal.
+
+##### 3. Ajouter la configuration de la carte host-only
+
+Avec les flèches du clavier, descendre à la fin du fichier et ajouter le bloc suivant sur des lignes libres.
+
+Ne pas effacer les lignes déjà présentes, notamment celles de `lo` et de la carte NAT.
+
+Pour la VM `prometheus`, si l'interface host-only est `enp0s8`, ajouter :
+
+```text
+# Carte host-only du laboratoire
+auto enp0s8
+iface enp0s8 inet static
+    address 192.168.56.10
+    netmask 255.255.255.0
+```
+
+::: {.callout-warning}
+Si une configuration pour `enp0s8` existe déjà, modifier ce bloc plutôt que d'en créer un deuxième.
+
+Remplacer `enp0s8` par le nom réel de l'interface host-only si nécessaire.
+
+Ne pas ajouter de passerelle `gateway` sur cette carte : l'accès Internet reste assuré par la carte NAT.
+:::
+
+Choisir l'adresse selon la VM :
+
+| VM | Adresse host-only | Masque |
+|---|---|---|
+| `prometheus` | `192.168.56.10` | `255.255.255.0` |
+| `grafana` | `192.168.56.11` | `255.255.255.0` |
+| `cible` | `192.168.56.12` | `255.255.255.0` |
+
+Pour `grafana` et `cible`, adapter la ligne `address` avec l'adresse correspondante.
+
+![Configuration de l'interface host-only de Prometheus dans Nano.](images/03_configuration_ip_prometheus.png){width=650}
+
+##### 4. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O` pour enregistrer.
+2. Lorsque Nano affiche le nom du fichier `/etc/network/interfaces`, appuyer sur `Entrée` pour confirmer.
+3. Appuyer sur `Ctrl + X` pour quitter Nano et revenir au terminal.
+
+##### 5. Appliquer la configuration
+
+Depuis la console VirtualBox de la VM, saisir :
+
+```bash
+sudo systemctl restart networking
+```
+
+Attendre que l'invite de commande réapparaisse.
+
+::: {.callout-note}
+Si la commande réussit, elle peut ne rien afficher : le retour à l'invite de commande sans message d'erreur est normal.
+
+Si un message d'erreur apparaît, ne pas considérer la configuration comme terminée : vérifier le contenu du fichier avant de poursuivre.
+
+Il n'est pas nécessaire de redémarrer toute la VM.
+:::
+
+##### 6. Vérifier l'adresse IP
+
+Saisir ensuite :
+
+```bash
+ip -br a
+```
+
+Exemple de résultat attendu sur `prometheus` :
+
+```text
+lo               UNKNOWN        127.0.0.1/8 ::1/128
+enp0s3           UP             10.0.2.15/24
+enp0s8           UP             192.168.56.10/24
+```
+
+L'interface host-only doit maintenant afficher l'adresse prévue pour la VM :
+
+- sur `prometheus` : `192.168.56.10/24` ;
+- sur `grafana` : `192.168.56.11/24` ;
+- sur `cible` : `192.168.56.12/24`.
+
+La notation `/24` correspond au masque `255.255.255.0`.
+
+::: {.callout-note}
+Les sorties présentées sont des exemples. Le terminal peut afficher des adresses IPv6 supplémentaires : il n'est pas nécessaire que toutes les lignes soient strictement identiques.
+
+Vérifier surtout que la bonne adresse IPv4 apparaît sur la bonne interface.
+:::
+
+![Vérification de l'adresse IP host-only de Prometheus après application de la configuration.](images/03_verification_ip_prometheus.png){width=650}
+
+Répéter ensuite la procédure sur les deux autres VM en adaptant leur adresse IP.
+
+#### Étape 6 : résolution des noms
+
+Pour utiliser les noms des machines plutôt que leurs adresses IP, ajouter les correspondances suivantes dans le fichier `/etc/hosts` de chacune des trois VM : `prometheus`, `grafana` et `cible`.
+
+1. Ouvrir le fichier avec Nano :
+
+   ```bash
+   sudo nano /etc/hosts
+   ```
+
+2. Descendre à la fin du fichier et ajouter les lignes suivantes, sans supprimer les lignes déjà présentes :
+
+   ```text
+   192.168.56.10  prometheus
+   192.168.56.11  grafana
+   192.168.56.12  cible
+   ```
+
+3. Enregistrer avec `Ctrl + O`, puis appuyer sur `Entrée` pour confirmer.
+4. Quitter Nano avec `Ctrl + X`.
+5. Répéter l'opération sur les deux autres VM.
+
+::: {.callout-note}
+Les trois correspondances doivent être présentes sur chaque VM, y compris celle qui concerne la machine elle-même.
+:::
+
+![Correspondances entre les adresses IP et les noms des trois VM dans le fichier /etc/hosts.](images/03_resolution_noms_hosts.png){width=650}
+
+#### Étape 7 : mise à jour du système
+
+Sur chacune des trois VM, saisir :
+
+```bash
+sudo apt update && sudo apt upgrade -y
+```
+
+Cette commande vérifie aussi que la carte NAT donne bien accès à Internet. Les vérifications de cette installation (version de Debian, communication entre VM, accès aux dépôts, SSH) sont regroupées en @sec-test-vm.
+
+#### Étape 8 : créer un snapshot VirtualBox
+
+Une fois Debian installé, les mises à jour effectuées et le réseau vérifié, créer un snapshot sur chacune des trois VM : `prometheus`, `grafana` et `cible`.
+
+##### 1. Éteindre proprement la VM
+
+Dans le terminal de la VM, saisir :
+
+```bash
+sudo shutdown -h now
+```
+
+Attendre que VirtualBox affiche l'état `Éteinte` à côté du nom de la VM.
+
+::: {.callout-note}
+Si la commande est exécutée depuis une connexion SSH, la connexion se ferme lorsque la VM s'éteint. C'est normal.
+:::
+
+##### 2. Ouvrir la vue des snapshots
+
+Dans la fenêtre principale de VirtualBox :
+
+1. Sélectionner la VM concernée dans la liste de gauche, par exemple `prometheus`.
+2. Cliquer sur l'icône des outils ou sur le menu situé à droite du nom de la VM.
+3. Sélectionner `Snapshots` ou `Instantanés`, selon la langue de l'interface.
+4. Dans cette vue, cliquer sur `Prendre` ou `Take`, généralement représenté par une icône d'appareil photo.
+
+##### 3. Créer le snapshot
+
+1. Dans le champ `Nom`, saisir :
+
+   ```text
+   01-vm-de-base
+   ```
+
+2. Ajouter une description correspondant aux vérifications réalisées, par exemple :
+
+   ```text
+   Debian installé et mis à jour.
+   Réseau NAT et host-only configurés.
+   Adresse IP statique et résolution des noms configurées.
+   Communication entre les VM et connexion SSH vérifiées.
+   ```
+
+3. Cliquer sur `OK`.
+4. Attendre la fin de la création.
+5. Vérifier que `01-vm-de-base` apparaît dans la liste des snapshots de la VM.
+
+![Snapshot 01-vm-de-base dans la vue Instantanés de VirtualBox.](images/03_snapshot_vm_de_base.png){width=650}
+
+::: {.callout-note}
+Un snapshot conserve un point de retour de la VM : son état disque et ses paramètres au moment de sa création.
+
+Si une installation ou une modification provoque un problème dans les étapes suivantes, restaurer ce snapshot permet de revenir à cet état de base sans réinstaller Debian.
+
+Attention : la restauration annule les modifications effectuées dans la VM après ce point. Un snapshot ne remplace pas une sauvegarde indépendante des fichiers de la VM.
+:::
+
+##### 4. Répéter sur les autres VM
+
+Répéter la procédure pour chaque VM. Le même nom peut être utilisé, car chaque VM possède sa propre liste de snapshots.
+
+| VM | Nom du snapshot |
+|---|---|
+| `prometheus` | `01-vm-de-base` |
+| `grafana` | `01-vm-de-base` |
+| `cible` | `01-vm-de-base` |
+
+::: {.callout-warning}
+Créer le snapshot de base uniquement lorsque les vérifications de @sec-test-vm sont réussies.
+
+Si une VM présente encore un problème réseau ou SSH, corriger ce problème avant de créer son snapshot `01-vm-de-base`.
+:::
+
+Une fois les snapshots créés, redémarrer les VM pour poursuivre le projet.
+
+#### Bonus : administrer les VM avec PuTTY
+
+Pour faciliter les copier-coller, utiliser PuTTY depuis la machine hôte Windows plutôt que la console VirtualBox.
+
+PuTTY ouvre une connexion SSH vers la VM : les commandes sont exécutées sur Debian, même si elles sont saisies depuis Windows.
+
+##### Prérequis
+
+Avant de se connecter, vérifier que :
+
+- la VM est allumée ;
+- son adresse IP host-only est configurée ;
+- le serveur SSH a été installé lors de la sélection des logiciels Debian ;
+- la machine hôte est connectée au réseau host-only configuré précédemment.
+
+Installer PuTTY sur la machine hôte Windows si nécessaire.
+
+##### 1. Configurer la connexion
+
+1. Ouvrir PuTTY sur Windows.
+2. Dans la catégorie `Session`, renseigner :
+   - `Host Name (or IP address)` : l'adresse IP host-only de la VM ;
+   - `Port` : `22` ;
+   - `Connection type` : `SSH`.
+
+Utiliser les valeurs suivantes selon la VM :
+
+| VM | Host Name (or IP address) | Port | Type |
+|---|---|---|---|
+| `prometheus` | `192.168.56.10` | `22` | `SSH` |
+| `grafana` | `192.168.56.11` | `22` | `SSH` |
+| `cible` | `192.168.56.12` | `22` | `SSH` |
+
+::: {.callout-note}
+Utiliser les adresses IP host-only, et non l'adresse NAT `10.0.2.15`.
+
+Les noms ajoutés dans `/etc/hosts` sur les VM ne configurent pas automatiquement la résolution des noms sur Windows. Pour cette connexion, utiliser directement les adresses IP.
+:::
+
+##### 2. Enregistrer les sessions
+
+Pour éviter de ressaisir les paramètres à chaque connexion :
+
+1. Configurer la connexion vers `192.168.56.10`.
+2. Dans `Saved Sessions`, saisir `prometheus`.
+3. Cliquer sur `Save`.
+4. Répéter l'opération pour `grafana` et `cible`, avec leur adresse respective.
+
+Pour réutiliser une connexion, sélectionner son nom dans la liste, cliquer sur `Load`, puis sur `Open`.
+
+![Configuration de la connexion SSH vers Prometheus dans PuTTY.](images/03_putty_configuration.png){width=450}
+
+##### 3. Ouvrir la connexion et vérifier l'identité du serveur
+
+1. Cliquer sur `Open`.
+2. Lors de la première connexion, PuTTY affiche une alerte concernant la clé du serveur SSH.
+3. Vérifier que l'adresse indiquée correspond à la VM souhaitée.
+4. Pour vérifier l'empreinte de la clé, ouvrir la console VirtualBox de cette VM et exécuter :
+
+   ```bash
+   sudo ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
+   ```
+
+5. Si PuTTY présente une clé de type Ed25519, comparer l'empreinte `SHA256:...` affichée avec celle obtenue dans la console.
+6. Si elles correspondent, cliquer sur `Accept` pour enregistrer la clé.
+
+::: {.callout-warning}
+Si PuTTY signale plus tard que la clé d'un serveur déjà connu a changé, ne pas accepter automatiquement.
+
+Vérifier d'abord la raison du changement, par exemple une réinstallation de la VM, puis contrôler la nouvelle empreinte depuis sa console VirtualBox.
+:::
+
+##### 4. Se connecter avec l'utilisateur Debian
+
+À l'invite suivante :
+
+```text
+login as:
+```
+
+Saisir l'identifiant créé pendant l'installation, par exemple :
+
+```text
+adminlab
+```
+
+Appuyer sur `Entrée`, puis saisir le mot de passe associé.
+
+::: {.callout-note}
+Aucun caractère ne s'affiche pendant la saisie du mot de passe : c'est normal.
+
+Utiliser l'identifiant de connexion, par exemple `adminlab`, et non le nom complet de l'utilisateur.
+:::
+
+Une fois connecté, vérifier la machine utilisée :
+
+```bash
+hostname
+```
+
+Pour une connexion vers `192.168.56.10`, le résultat attendu est :
+
+```text
+prometheus
+```
+
+La session peut afficher une invite semblable à :
+
+```text
+adminlab@prometheus:~$
+```
+
+![Session SSH ouverte sur Prometheus avec PuTTY.](images/03_putty_connexion_prometheus.png){width=650}
+
+##### 5. Copier et coller les commandes
+
+Avec les paramètres habituels de PuTTY :
+
+- pour coller une commande depuis Windows : la copier avec `Ctrl + C`, puis faire un clic droit dans la fenêtre PuTTY ;
+- autre possibilité pour coller : utiliser `Maj + Inser` ;
+- pour copier du texte depuis PuTTY : le sélectionner avec la souris ; il est automatiquement placé dans le presse-papiers ;
+- pour coller ce texte dans le rapport : utiliser `Ctrl + V` dans l'éditeur du document.
+
+::: {.callout-warning}
+Dans le terminal, `Ctrl + C` sert généralement à interrompre une commande, pas à copier du texte.
+
+Vérifier les commandes avant de les coller. Un bloc contenant plusieurs lignes peut lancer plusieurs commandes immédiatement.
+
+Ne pas copier les éléments d'invite comme `adminlab@prometheus:~$` : copier uniquement la commande.
+:::
+
+##### 6. Utiliser PuTTY pour la suite du projet
+
+Les commandes des étapes suivantes peuvent maintenant être exécutées dans PuTTY. Il est possible d'ouvrir une fenêtre PuTTY par VM. Avant toute modification, vérifier la machine concernée avec :
+
+```bash
+hostname
+```
+
+Pour terminer une session SSH :
+
+```bash
+exit
+```
+
+::: {.callout-note}
+La commande `exit` ferme la session SSH sans éteindre la VM.
+
+Conserver la console VirtualBox comme moyen d'accès de secours, notamment si une modification réseau interrompt la connexion SSH.
+:::
+
+### Installation de Prometheus et de Node Exporter (sur VM `prometheus` et VM `cible`) {#sec-install-prometheus}
+
+**Pourquoi :** mettre en place une première chaîne de supervision. **Prometheus**, sur la VM `prometheus`, collecte et stocke les métriques ; **Node Exporter**, sur les VM `prometheus` et `cible`, expose les métriques système (processeur, mémoire, disques et réseau).
+
+::: {.callout-note}
+Node Exporter ne pousse pas ses métriques vers Prometheus.
+
+C'est Prometheus qui interroge Node Exporter à intervalles réguliers. Ce mécanisme s'appelle le « scraping ».
+
+Dans l'interface de Prometheus, les machines interrogées s'appellent des *targets*. Dans cette documentation, nous parlons de « points de collecte » pour ne pas les confondre avec la VM `cible`.
+:::
+
+**Prérequis :** les VM `prometheus` et `cible` sont démarrées, leurs IP host-only configurées, la communication réseau entre elles fonctionne, l'accès Internet par NAT fonctionne, l'utilisateur standard dispose de `sudo` et les snapshots `01-vm-de-base` ont été créés.
+
+::: {.callout-warning}
+Ne pas poursuivre si la VM `cible` est inaccessible.
+
+Un problème de réseau doit être corrigé avant l'installation et la configuration de la collecte.
+:::
+
+#### Organisation des connexions
+
+Ouvrir deux sessions SSH (par exemple avec PuTTY, voir le bonus de la section précédente) :
+
+- une vers `192.168.56.10`, pour la VM `prometheus` ;
+- une vers `192.168.56.12`, pour la VM `cible`.
+
+Dans chaque session, vérifier la machine utilisée :
+
+```bash
+hostname
+```
+
+::: {.callout-tip}
+Garder les deux fenêtres ouvertes pendant toute la procédure.
+
+Avant une installation ou une modification de fichier, vérifier le nom de la machine affiché dans l'invite de commande ou avec `hostname`.
+:::
+
+#### Étape 1 : vérifier la communication réseau
+
+##### Depuis la VM prometheus
+
+```bash
+ping -c 3 192.168.56.12
+```
+
+Le résultat attendu est :
+
+```text
+3 packets transmitted, 3 received, 0% packet loss
+```
+
+##### Depuis la VM cible
+
+```bash
+ping -c 3 192.168.56.10
+```
+
+Le résultat attendu est également une réception des trois réponses.
+
+::: {.callout-note}
+Ces premiers tests utilisent directement les adresses IP pour ne pas dépendre de la résolution des noms.
+:::
+
+#### Étape 2 : installer Prometheus (sur VM `prometheus`)
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+##### 1. Installer les paquets
+
+Vérifier la machine :
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+prometheus
+```
+
+Mettre à jour la liste des paquets et installer Prometheus ainsi que `curl` :
+
+```bash
+sudo apt update
+sudo apt install -y prometheus curl
+```
+
+::: {.callout-note}
+Cette procédure utilise la version fournie par les dépôts Debian.
+
+Elle ne garantit pas l'installation de la toute dernière version publiée sur le site de Prometheus, mais elle fournit un service systemd déjà configuré, ce qui simplifie le laboratoire.
+:::
+
+##### 2. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now prometheus
+```
+
+Vérifier son état :
+
+```bash
+sudo systemctl status prometheus --no-pager
+```
+
+Le résultat doit notamment contenir :
+
+```text
+Active: active (running)
+```
+
+![Service Prometheus démarré sur la VM prometheus.](images/04_service_prometheus.png){width=650}
+
+##### 3. Relever la version installée
+
+```bash
+prometheus --version
+```
+
+La version affichée est reportée dans le tableau récapitulatif des tests (@sec-tests).
+
+##### 4. Vérifier l'accès local
+
+```bash
+curl -fsS http://localhost:9090/-/ready
+```
+
+Le résultat doit indiquer que Prometheus est prêt à recevoir des requêtes.
+
+##### 5. Ouvrir l'interface depuis la machine hôte
+
+Dans le navigateur de la machine hôte, ouvrir :
+
+```text
+http://192.168.56.10:9090
+```
+
+L'interface web de Prometheus doit apparaître.
+
+![Interface web de Prometheus accessible depuis la machine hôte.](images/04_interface_prometheus.png){width=650}
+
+::: {.callout-note}
+Dans le navigateur de la machine hôte, utiliser `192.168.56.10`, et non `localhost`.
+
+`localhost` désignerait la machine hôte, alors que Prometheus fonctionne dans la VM.
+:::
+
+#### Étape 3 : installer Node Exporter (sur VM `prometheus` et VM `cible`)
+
+Node Exporter s'installe sur **les deux VM** : `prometheus` et `cible`. Les commandes sont identiques. Les exécuter d'abord sur l'une, puis sur l'autre, en vérifiant le nom de la machine à chaque fois.
+
+##### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu : `prometheus` ou `cible`, selon la VM.
+
+##### 2. Installer Node Exporter
+
+```bash
+sudo apt update
+sudo apt install -y prometheus-node-exporter curl
+```
+
+::: {.callout-note}
+Sur la VM `prometheus`, il est possible que Node Exporter soit déjà installé avec le paquet `prometheus`. La commande ne modifie alors rien.
+:::
+
+##### 3. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now prometheus-node-exporter
+```
+
+Puis vérifier :
+
+```bash
+sudo systemctl status prometheus-node-exporter --no-pager
+```
+
+Le résultat doit notamment contenir :
+
+```text
+Active: active (running)
+```
+
+![Service Node Exporter démarré sur la VM cible.](images/04_service_node_exporter.png){width=650}
+
+::: {.callout-note}
+Avec les paquets Debian utilisés ici, le nom du service est `prometheus-node-exporter`.
+
+Il ne faut pas le confondre avec `node_exporter`, nom souvent utilisé dans les procédures d'installation manuelle.
+:::
+
+##### 4. Vérifier les métriques localement
+
+```bash
+curl -fsS http://localhost:9100/metrics | head -n 20
+```
+
+Le résultat doit contenir du texte au format Prometheus : des lignes commençant par `# HELP` et `# TYPE`, suivies de valeurs de métriques.
+
+Pour rechercher une métrique de mémoire :
+
+```bash
+curl -fsS http://localhost:9100/metrics | grep '^node_memory_MemTotal_bytes'
+```
+
+Exemple de présentation :
+
+```text
+node_memory_MemTotal_bytes 9.7e+08
+```
+
+La valeur exacte dépend de la mémoire réellement disponible sur la VM.
+
+#### Étape 4 : vérifier l'accès à Node Exporter depuis Prometheus (sur VM `prometheus`)
+
+Dans la session de la VM `prometheus`, exécuter :
+
+```bash
+curl -fsS http://192.168.56.12:9100/metrics | grep '^node_memory_MemTotal_bytes'
+```
+
+Une ligne de métrique doit apparaître.
+
+Ce test confirme que Prometheus peut accéder au point de collecte de la VM `cible` sur le réseau host-only.
+
+![Accès aux métriques de la VM cible depuis la VM prometheus.](images/04_test_metrics_cible.png){width=650}
+
+::: {.callout-warning}
+Si cette commande échoue, ne pas passer à la configuration de Prometheus.
+
+Vérifier d'abord :
+
+- que la VM `cible` est allumée ;
+- que son adresse est `192.168.56.12` ;
+- que le service `prometheus-node-exporter` fonctionne sur la VM `cible` ;
+- que les deux VM utilisent le même réseau host-only.
+:::
+
+#### Étape 5 : configurer la collecte dans Prometheus (sur VM `prometheus`)
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+##### 1. Sauvegarder la configuration initiale
+
+Avant la première modification :
+
+```bash
+sudo cp -a /etc/prometheus/prometheus.yml /etc/prometheus/prometheus.yml.avant-node-exporter
+```
+
+::: {.callout-note}
+Effectuer cette sauvegarde une seule fois, avant la modification initiale.
+
+Ne pas l'écraser ensuite avec une configuration incorrecte si elle doit servir de point de retour.
+:::
+
+##### 2. Ouvrir le fichier
+
+```bash
+sudo nano /etc/prometheus/prometheus.yml
+```
+
+##### 3. Définir une configuration minimale pour le laboratoire
+
+Pour ce laboratoire neuf, remplacer le contenu par le bloc suivant :
+
+```yaml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: "node_exporter"
+    static_configs:
+      - targets: ["192.168.56.10:9100"]
+        labels:
+          machine: "prometheus"
+      - targets: ["192.168.56.12:9100"]
+        labels:
+          machine: "cible"
+```
+
+![Configuration de la collecte Node Exporter dans prometheus.yml.](images/04_configuration_prometheus.png){width=650}
+
+Rôle de chaque élément :
+
+| Élément | Rôle |
+|---|---|
+| `scrape_interval: 15s` | Prometheus interroge chaque point de collecte toutes les 15 secondes |
+| `evaluation_interval: 15s` | Fréquence d'évaluation des règles d'alerte, utilisée avec Alertmanager |
+| `job_name` | Nom du groupe de points de collecte, repris dans l'étiquette `job` de chaque métrique |
+| `targets` | Adresses `IP:port` à interroger. Le chemin `/metrics` est utilisé par défaut |
+| `labels` | Étiquette ajoutée à toutes les métriques de ces points de collecte, ici `machine` pour identifier la VM |
+
+::: {.callout-warning}
+Ce remplacement est prévu pour une nouvelle installation de laboratoire.
+
+Si le fichier contient déjà des règles, des alertes ou d'autres collectes nécessaires, les conserver et intégrer le nouveau job dans la section `scrape_configs` existante.
+
+Le YAML utilise des espaces pour l'indentation, pas des tabulations. Ne pas créer deux sections `scrape_configs`.
+:::
+
+##### 4. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O`.
+2. Appuyer sur `Entrée` pour confirmer le nom du fichier.
+3. Appuyer sur `Ctrl + X`.
+
+##### 5. Vérifier la syntaxe
+
+Avant de redémarrer le service, exécuter :
+
+```bash
+sudo promtool check config /etc/prometheus/prometheus.yml
+```
+
+Le résultat doit signaler une configuration valide, avec une mention de réussite comme `SUCCESS`.
+
+![Validation du fichier de configuration avec promtool.](images/04_validation_promtool.png){width=650}
+
+::: {.callout-warning}
+Si `promtool` affiche une erreur, la corriger avant de redémarrer Prometheus.
+
+Vérifier notamment l'indentation, les deux-points, les guillemets et la structure de `scrape_configs`.
+:::
+
+##### 6. Appliquer la configuration
+
+```bash
+sudo systemctl restart prometheus
+sudo systemctl status prometheus --no-pager
+```
+
+Le service doit être `active (running)`.
+
+#### Étape 6 : vérifier les points de collecte (navigateur de la machine hôte)
+
+Depuis le navigateur de la machine hôte, ouvrir :
+
+```text
+http://192.168.56.10:9090/classic/targets
+```
+
+Attendre quelques secondes si nécessaire.
+
+Les trois points de collecte configurés doivent être à l'état `UP` :
+
+| Job | Point de collecte | Machine | État attendu |
+|---|---|---|---|
+| `prometheus` | `localhost:9090` | `prometheus` | `UP` |
+| `node_exporter` | `192.168.56.10:9100` | `prometheus` | `UP` |
+| `node_exporter` | `192.168.56.12:9100` | `cible` | `UP` |
+
+![Points de collecte Prometheus et Node Exporter à l'état UP.](images/04_targets_up.png){width=650}
+
+::: {.callout-note}
+`UP` signifie que la dernière collecte a réussi.
+
+`DOWN` signifie que Prometheus connaît le point de collecte, mais n'a pas réussi à récupérer ses métriques. Consulter alors le message d'erreur affiché sur la page.
+:::
+
+#### Étape 7 : exécuter les premières requêtes (navigateur de la machine hôte)
+
+Les requêtes de cette étape sont à saisir dans l'interface web de Prometheus, depuis le navigateur de la machine hôte.
+
+::: {.callout-warning}
+Ces requêtes sont écrites en PromQL, le langage de requête de Prometheus.
+
+Ne pas les saisir dans PuTTY, PowerShell ou un fichier Nano.
+:::
+
+##### 1. Ouvrir la page des requêtes
+
+1. Sur la machine hôte Windows, ouvrir un navigateur.
+2. Saisir cette adresse dans la barre d'adresse :
+
+   ```text
+   http://192.168.56.10:9090
+   ```
+
+3. Ouvrir la page des requêtes, appelée `Graph` ou `Query` selon la version de l'interface.
+4. Repérer le grand champ de saisie de l'expression PromQL et le bouton `Execute`.
+5. Sélectionner l'affichage `Console` pour commencer.
+
+::: {.callout-tip}
+Pour chaque test :
+
+1. Effacer la requête précédente dans le champ PromQL.
+2. Coller uniquement la nouvelle requête.
+3. Cliquer sur `Execute`.
+4. Lire les résultats sous le champ de saisie.
+
+Les requêtes sont indépendantes : ne pas les coller toutes à la suite dans le même champ.
+:::
+
+##### 2. Vérifier la collecte des deux Node Exporter
+
+Dans le champ PromQL, saisir :
+
+```promql
+up{job="node_exporter"}
+```
+
+Cliquer sur `Execute`, puis consulter l'onglet `Console`.
+
+Deux résultats sont attendus :
+
+| instance | job | machine | Valeur attendue |
+|---|---|---|---|
+| `192.168.56.10:9100` | `node_exporter` | `prometheus` | `1` |
+| `192.168.56.12:9100` | `node_exporter` | `cible` | `1` |
+
+L'ordre d'affichage des lignes et des étiquettes peut varier.
+
+Interprétation :
+
+- `1` : la dernière collecte a réussi ;
+- `0` : la dernière collecte a échoué ;
+- aucune ligne : la requête ne trouve pas de série correspondante ; vérifier la configuration, le nom du job et la page `/targets`.
+
+![Requête up confirmant la collecte des deux Node Exporter.](images/04_requete_up.png){width=650}
+
+::: {.callout-note}
+Cette requête doit retourner deux résultats, car elle sélectionne uniquement le job `node_exporter`.
+
+Le point de collecte `localhost:9090`, qui appartient au job `prometheus`, n'est pas inclus dans cette requête.
+:::
+
+##### 3. Afficher la mémoire totale
+
+Effacer la requête précédente et saisir :
+
+```promql
+node_memory_MemTotal_bytes{job="node_exporter"}
+```
+
+Cliquer sur `Execute`.
+
+Deux résultats doivent apparaître : un pour `prometheus` et un pour `cible`. Les valeurs sont exprimées en octets.
+
+Pour obtenir une valeur plus lisible en Gio, remplacer la requête par :
+
+```promql
+node_memory_MemTotal_bytes{job="node_exporter"} / 1024 / 1024 / 1024
+```
+
+Cliquer de nouveau sur `Execute`.
+
+Vérifier l'étiquette `machine` pour identifier à quelle VM appartient chaque valeur.
+
+::: {.callout-note}
+La mémoire totale utilisable par Linux peut être légèrement inférieure à la RAM configurée dans VirtualBox.
+
+Les deux VM n'ont pas forcément la même valeur : dans ce laboratoire, Prometheus dispose de 1536 Mo de RAM et Cible de 1024 Mo.
+:::
+
+![Mémoire totale des deux VM, exprimée en Gio.](images/04_requete_memoire_totale.png){width=650}
+
+##### 4. Afficher le pourcentage de mémoire utilisée
+
+Effacer la requête précédente.
+
+Coller cette expression complète dans le champ PromQL :
+
+```promql
+100 * (
+  1 -
+  node_memory_MemAvailable_bytes{job="node_exporter"}
+  /
+  node_memory_MemTotal_bytes{job="node_exporter"}
+)
+```
+
+Cliquer sur `Execute`.
+
+Le résultat doit contenir une valeur par machine. Chaque valeur représente une estimation du pourcentage de mémoire utilisée.
+
+Par exemple, une valeur de `24.5` correspond à environ `24,5 %` de mémoire utilisée.
+
+::: {.callout-note}
+Cette formule utilise la mémoire disponible (`MemAvailable`), qui tient notamment compte de la mémoire pouvant être récupérée par Linux.
+
+Elle ne se base pas uniquement sur la mémoire entièrement libre.
+:::
+
+Pour observer l'évolution :
+
+1. Conserver la même requête.
+2. Passer de l'onglet `Console` à l'onglet `Graph`.
+3. Choisir une plage récente, par exemple les 15 dernières minutes si cette option est proposée.
+4. Relancer la requête si nécessaire.
+
+![Pourcentage de mémoire utilisée sur les deux VM.](images/04_requete_memoire_utilisee.png){width=650}
+
+##### 5. Afficher l'utilisation moyenne du processeur
+
+Laisser Prometheus collecter les métriques pendant quelques minutes.
+
+Effacer la requête précédente, puis coller :
+
+```promql
+100 * (
+  1 -
+  avg by (machine) (
+    rate(node_cpu_seconds_total{job="node_exporter",mode="idle"}[5m])
+  )
+)
+```
+
+Cliquer sur `Execute`.
+
+Commencer par l'affichage `Console` pour vérifier qu'une valeur apparaît pour chaque machine, puis passer à `Graph` pour visualiser l'évolution.
+
+Cette requête :
+
+- mesure la vitesse d'augmentation du temps processeur inactif sur une fenêtre de cinq minutes ;
+- calcule la moyenne pour les processeurs de chaque machine ;
+- convertit le résultat en pourcentage d'utilisation.
+
+Par exemple, une valeur de `3.2` représente environ `3,2 %` d'utilisation moyenne du processeur.
+
+![Utilisation moyenne du processeur des deux VM.](images/04_requete_cpu.png){width=650}
+
+::: {.callout-note}
+La fonction `rate` nécessite plusieurs échantillons.
+
+Il n'est pas obligatoire d'avoir déjà cinq minutes complètes d'historique pour obtenir un résultat, mais attendre quelques minutes facilite l'observation d'une tendance.
+
+Une utilisation très faible du processeur est normale si les VM n'exécutent presque aucune tâche.
+:::
+
+#### Étape 8 : créer un nouveau snapshot
+
+Après validation, créer un snapshot sur :
+
+- `prometheus`, qui contient le serveur, sa configuration et son Node Exporter ;
+- `cible`, qui contient Node Exporter.
+
+Pour chaque VM :
+
+1. Éteindre proprement la VM :
+
+   ```bash
+   sudo shutdown -h now
+   ```
+
+2. Dans VirtualBox, sélectionner la VM, ouvrir la vue `Snapshots` ou `Instantanés`, puis cliquer sur `Prendre` ou `Take`.
+3. Utiliser le nom :
+
+   ```text
+   02-prometheus-node-exporter
+   ```
+
+Conserver également le snapshot précédent `01-vm-de-base`.
+
+![Snapshot après validation de Prometheus et de Node Exporter.](images/04_snapshot_prometheus_node_exporter.png){width=650}
+
+::: {.callout-warning}
+Cette configuration est destinée au réseau privé du laboratoire.
+
+Une installation Debian standard n'active aucun pare-feu : les ports `9090` et `9100` sont donc ouverts sur le réseau host-only. Ne pas ajouter de redirection NAT ni exposer ces ports publiquement. Cette section ne configure ni authentification ni chiffrement HTTP pour ces interfaces.
+:::
+
+### Installation d'Apache et de blackbox_exporter (sur VM `cible` et VM `prometheus`) {#sec-install-blackbox}
+
+**Pourquoi :** Node Exporter ne voit que le système (processeur, mémoire, disques, réseau). Il ne détecte pas l'arrêt d'Apache : la machine reste en bonne santé même si le site web ne répond plus. On installe donc sur la VM `cible` **Apache**, le serveur web supervisé, et **blackbox_exporter**, qui teste Apache en HTTP et expose le résultat à Prometheus ; puis on configure **Prometheus** (sur la VM `prometheus`) pour qu'il collecte les résultats de la sonde.
+
+Le résultat principal d'une sonde est la métrique `probe_success` :
+
+| Valeur | Signification |
+|---|---|
+| `1` | Le service a répondu correctement |
+| `0` | Le service ne répond pas |
+
+::: {.callout-note}
+Comme pour Node Exporter, c'est Prometheus qui vient chercher les résultats (mode *pull*). Pour blackbox_exporter, il lui faut en plus indiquer le service à tester : c'est le rôle du job `blackbox_apache` ajouté à l'étape 7.
+:::
+
+**Prérequis :** la VM `cible` est démarrée avec l'adresse `192.168.56.12` ; l'accès Internet par NAT fonctionne ; l'utilisateur standard dispose de `sudo` ; Node Exporter est installé et actif sur `cible` ; la VM `prometheus` est démarrée avec Prometheus configuré pour Node Exporter ; les snapshots `01-vm-de-base` et `02-prometheus-node-exporter` ont été créés.
+
+::: {.callout-tip}
+Avant une installation, vérifier le nom de la machine affiché dans l'invite de commande ou avec `hostname`.
+:::
+
+#### Étape 1 : installer Apache (sur VM `cible`)
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `cible`.
+
+##### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+cible
+```
+
+##### 2. Installer les paquets
+
+```bash
+sudo apt update
+sudo apt install -y apache2 curl
+```
+
+::: {.callout-note}
+Cette procédure utilise la version d'Apache fournie par les dépôts Debian. Le paquet s'appelle `apache2` et le service porte le même nom.
+:::
+
+##### 3. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now apache2
+```
+
+Vérifier son état :
+
+```bash
+sudo systemctl status apache2 --no-pager
+```
+
+Le résultat doit notamment contenir :
+
+```text
+Active: active (running)
+```
+
+![Service Apache démarré sur la VM cible.](images/05_service_apache.png){width=650}
+
+#### Étape 2 : tester Apache
+
+##### 1. Test local
+
+Sur la VM `cible` :
+
+```bash
+curl -I http://localhost
+```
+
+La première ligne de la réponse doit être :
+
+```text
+HTTP/1.1 200 OK
+```
+
+![Réponse HTTP 200 d'Apache en local.](images/05_curl_local.png){width=650}
+
+##### 2. Test depuis la VM prometheus
+
+Ce test confirme que la VM `cible` est joignable sur le port 80 par le réseau host-only.
+
+Sur la VM `prometheus` :
+
+```bash
+curl -I http://192.168.56.12
+```
+
+Le résultat attendu est également `HTTP/1.1 200 OK`.
+
+##### 3. Test depuis la machine hôte
+
+Dans le navigateur de la machine hôte, ouvrir :
+
+```text
+http://192.168.56.12
+```
+
+La page par défaut d'Apache (« Apache2 Debian Default Page ») doit apparaître.
+
+![Page par défaut d'Apache accessible depuis la machine hôte.](images/05_page_apache.png){width=650}
+
+::: {.callout-note}
+Dans le navigateur de la machine hôte, utiliser `192.168.56.12`, et non `localhost`.
+
+`localhost` désignerait la machine hôte, alors qu'Apache fonctionne dans la VM.
+:::
+
+#### Étape 3 : créer un snapshot après Apache
+
+Après validation des tests d'Apache, créer un snapshot de la VM `cible`, qui contient maintenant Node Exporter et Apache.
+
+1. Éteindre proprement la VM :
+
+   ```bash
+   sudo shutdown -h now
+   ```
+
+2. Dans VirtualBox, sélectionner la VM `cible`, ouvrir la vue `Snapshots` ou `Instantanés`, puis cliquer sur `Prendre` ou `Take`.
+3. Utiliser le nom :
+
+   ```text
+   03-apache
+   ```
+
+4. Rallumer la VM `cible`.
+
+Conserver également les snapshots précédents.
+
+::: {.callout-note}
+Seule la VM `cible` est éteinte. Les autres VM n'ont pas besoin de l'être. Pendant l'extinction, Prometheus affiche les points de collecte de la VM `cible` à l'état `DOWN`, puis ils repassent à `UP` au redémarrage.
+:::
+
+#### Étape 4 : installer blackbox_exporter (sur VM `cible`)
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `cible`.
+
+##### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu : `cible`.
+
+##### 2. Installer le paquet
+
+```bash
+sudo apt update
+sudo apt install -y prometheus-blackbox-exporter
+```
+
+::: {.callout-note}
+Avec les paquets Debian utilisés ici, le nom du service est `prometheus-blackbox-exporter`.
+
+Il ne faut pas le confondre avec `blackbox_exporter`, nom souvent utilisé dans les procédures d'installation manuelle.
+:::
+
+##### 3. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now prometheus-blackbox-exporter
+```
+
+Vérifier son état :
+
+```bash
+sudo systemctl status prometheus-blackbox-exporter --no-pager
+```
+
+Le résultat doit notamment contenir :
+
+```text
+Active: active (running)
+```
+
+![Service blackbox_exporter démarré sur la VM cible.](images/06_service_blackbox.png){width=650}
+
+##### 4. Vérifier le port en écoute
+
+```bash
+sudo ss -ltnp | grep 9115
+```
+
+Le résultat attendu est une ligne `LISTEN` pour le port `9115`.
+
+| Adresse affichée | Signification |
+|---|---|
+| `*:9115` ou `0.0.0.0:9115` | Accessible depuis les autres VM, ce qui est nécessaire pour Prometheus |
+| `127.0.0.1:9115` | Accessible uniquement en local, l'écoute doit être modifiée |
+
+![Port 9115 en écoute sur la VM cible.](images/06_port_blackbox.png){width=650}
+
+#### Étape 5 : tester une sonde manuelle (sur VM `cible`)
+
+Cette étape confirme que blackbox_exporter arrive à joindre Apache. Sur la VM `cible` :
+
+```bash
+curl "http://localhost:9115/probe?target=http://localhost&module=http_2xx"
+```
+
+La réponse est une longue liste de métriques. Pour n'afficher que les deux lignes utiles :
+
+```bash
+curl -s "http://localhost:9115/probe?target=http://localhost&module=http_2xx" | grep -E '^probe_success|^probe_http_status_code'
+```
+
+Le résultat attendu est :
+
+```text
+probe_http_status_code 200
+probe_success 1
+```
+
+![Sonde manuelle réussie avec probe_success 1.](images/06_sonde_succes.png){width=650}
+
+Rôle des paramètres de l'URL :
+
+| Paramètre | Rôle |
+|---|---|
+| `target` | Adresse à tester, ici le serveur Apache local |
+| `module` | Type de sonde défini dans la configuration de blackbox_exporter, ici `http_2xx` (réponse HTTP avec un code 2xx) |
+
+#### Étape 6 : tester la détection d'un arrêt d'Apache (sur VM `cible`)
+
+Ce test vérifie que la sonde détecte réellement l'arrêt du service. Arrêter Apache, relancer la sonde, puis redémarrer Apache :
+
+```bash
+sudo systemctl stop apache2
+curl -s "http://localhost:9115/probe?target=http://localhost&module=http_2xx" | grep '^probe_success'
+sudo systemctl start apache2
+```
+
+Le résultat attendu pendant l'arrêt est :
+
+```text
+probe_success 0
+```
+
+![Sonde en échec quand Apache est arrêté.](images/06_sonde_echec.png){width=650}
+
+::: {.callout-warning}
+Ne pas oublier de redémarrer Apache après le test avec `sudo systemctl start apache2`.
+:::
+
+::: {.callout-note}
+Pendant l'arrêt d'Apache, Node Exporter continue de fonctionner normalement : la machine est en bonne santé, mais le service web ne répond plus. C'est ce que blackbox_exporter permet de détecter.
+:::
+
+#### Étape 7 : ajouter le job blackbox dans Prometheus (sur VM `prometheus`)
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+##### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+prometheus
+```
+
+##### 2. Sauvegarder la configuration
+
+```bash
+sudo cp -a /etc/prometheus/prometheus.yml /etc/prometheus/prometheus.yml.avant-blackbox
+```
+
+##### 3. Ouvrir le fichier
+
+```bash
+sudo nano /etc/prometheus/prometheus.yml
+```
+
+##### 4. Ajouter le job
+
+À la suite du job `node_exporter`, dans la même section `scrape_configs`, ajouter :
+
+```yaml
+  - job_name: "blackbox_apache"
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://localhost
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 192.168.56.12:9115
+```
+
+![Job blackbox_apache dans prometheus.yml.](images/07_configuration_blackbox.png){width=650}
+
+Rôle de chaque élément :
+
+| Élément | Rôle |
+|---|---|
+| `job_name` | Nom du groupe de points de collecte, repris dans l'étiquette `job` des métriques |
+| `metrics_path: /probe` | Prometheus appelle `/probe` au lieu de `/metrics` |
+| `params: module: [http_2xx]` | Type de sonde demandé : une requête HTTP qui doit retourner un code 2xx |
+| `targets` | Service à tester, ici Apache vu depuis la VM `cible` |
+| `relabel_configs` | Transmettent le service à tester à blackbox_exporter, conservent son adresse dans l'étiquette `instance`, et redirigent la requête vers `192.168.56.12:9115` |
+
+::: {.callout-note}
+Avec un job classique, Prometheus interroge directement l'adresse indiquée dans `targets`. Ici, `http://localhost` n'est pas l'adresse interrogée : c'est le service que blackbox_exporter doit tester. Prometheus interroge en réalité `192.168.56.12:9115`, comme le montre le dernier bloc de `relabel_configs`.
+:::
+
+::: {.callout-warning}
+Le YAML utilise des espaces pour l'indentation, pas des tabulations. Le nouveau job doit être au même niveau que les jobs existants, dans la section `scrape_configs` : ne pas créer une deuxième section `scrape_configs`.
+:::
+
+##### 5. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O`.
+2. Appuyer sur `Entrée` pour confirmer le nom du fichier.
+3. Appuyer sur `Ctrl + X`.
+
+##### 6. Vérifier la syntaxe
+
+```bash
+sudo promtool check config /etc/prometheus/prometheus.yml
+```
+
+Le résultat doit signaler une configuration valide, avec une mention de réussite comme `SUCCESS`.
+
+![Validation de la configuration avec promtool.](images/07_validation_promtool.png){width=650}
+
+##### 7. Appliquer la configuration
+
+```bash
+sudo systemctl restart prometheus
+sudo systemctl status prometheus --no-pager
+```
+
+Le service doit être `active (running)`.
+
+#### Étape 8 : vérifier le point de collecte (navigateur de la machine hôte)
+
+Depuis le navigateur de la machine hôte, ouvrir :
+
+```text
+http://192.168.56.10:9090/classic/targets
+```
+
+Attendre quelques secondes si nécessaire. Le job `blackbox_apache` doit apparaître à l'état `UP`.
+
+![Point de collecte blackbox_apache à l'état UP.](images/07_targets_blackbox.png){width=650}
+
+::: {.callout-note}
+`UP` signifie que Prometheus a réussi à interroger blackbox_exporter. Cela ne dit pas encore qu'Apache fonctionne : cette information est dans la valeur de `probe_success`, vérifiée à l'étape suivante.
+:::
+
+#### Étape 9 : interroger et tester la métrique probe_success {#sec-probe-success}
+
+Les requêtes de cette étape sont à saisir dans l'interface web de Prometheus, depuis le navigateur de la machine hôte (`http://192.168.56.10:9090`).
+
+##### 1. Vérifier que la sonde réussit
+
+```promql
+probe_success{job="blackbox_apache"}
+```
+
+Cliquer sur `Execute`. Le résultat attendu est une série avec la valeur `1`.
+
+![Requête probe_success avec Apache actif.](images/07_requete_probe_success.png){width=650}
+
+##### 2. Arrêter Apache
+
+Sur la VM `cible` :
+
+```bash
+sudo systemctl stop apache2
+```
+
+Attendre une trentaine de secondes, puis relancer la même requête dans Prometheus. La valeur doit passer à `0`.
+
+![Requête probe_success avec Apache arrêté.](images/07_requete_probe_arret.png){width=650}
+
+##### 3. Redémarrer Apache
+
+Sur la VM `cible` :
+
+```bash
+sudo systemctl start apache2
+```
+
+Attendre une trentaine de secondes, puis relancer la requête. La valeur repasse à `1`.
+
+::: {.callout-warning}
+Ne pas oublier de redémarrer Apache après le test.
+:::
+
+::: {.callout-note}
+Pendant l'arrêt d'Apache, le point de collecte `blackbox_apache` reste `UP` : blackbox_exporter fonctionne, c'est le service testé qui ne répond plus. Seule la valeur de `probe_success` change. Cette valeur est utilisée pour déclencher une alerte avec Alertmanager.
+:::
+
+#### Étape 10 : créer un snapshot après blackbox_exporter
+
+Après validation, créer un nouveau snapshot de la VM `cible`, qui contient maintenant Node Exporter, Apache et blackbox_exporter.
+
+1. Vérifier qu'Apache est de nouveau actif :
+
+   ```bash
+   sudo systemctl status apache2 --no-pager
+   ```
+
+2. Éteindre proprement la VM :
+
+   ```bash
+   sudo shutdown -h now
+   ```
+
+3. Dans VirtualBox, sélectionner la VM `cible`, ouvrir la vue `Snapshots` ou `Instantanés`, puis cliquer sur `Prendre` ou `Take`.
+4. Utiliser le nom :
+
+   ```text
+   04-blackbox
+   ```
+
+5. Rallumer la VM `cible`.
+
+Conserver également les snapshots précédents `01-vm-de-base`, `02-prometheus-node-exporter` et `03-apache`.
+
+::: {.callout-warning}
+Cette configuration est destinée au réseau privé du laboratoire.
+
+Une installation Debian standard n'active aucun pare-feu : les ports `80` et `9115` sont donc ouverts sur le réseau host-only. Ne pas ajouter de redirection NAT ni exposer ces ports publiquement. Cette section ne configure ni authentification ni chiffrement HTTP pour ces interfaces.
+:::
+
+### Installation de Grafana (sur VM `grafana`)
+
+### Installation d'Alertmanager (sur VM `prometheus`)
+
+## Vérification et tests {#sec-tests}
+
+### Tableau récapitulatif des tests
+
+| # | Test | Commande / Action | Résultat attendu | Résultat obtenu | ✅/❌ |
+|--:|---|---|---|---|:-:|
+| 1 | Version de Debian (3 VM) | `cat /etc/os-release` | Debian GNU/Linux 13 (trixie) | Debian GNU/Linux 13 (trixie) identifié sur les trois VM | ✅ |
+| 2 | IP host-only (3 VM) | `ip -br a` | IP du plan d'adressage | `192.168.56.10/24`, `.11/24` et `.12/24` sur Prometheus, Grafana et Cible | ✅ |
+| 3 | Communication entre VM | `ping -c 3` vers les deux autres VM | 0 % de perte | Les six tests se terminent avec 0 % de perte | ✅ |
+| 4 | Accès aux dépôts (3 VM) | `sudo apt update` | Se termine sans erreur | Listes de paquets actualisées sans erreur | ✅ |
+| 5 | SSH depuis l'hôte | `ssh <utilisateur>@192.168.56.1x` | Connexion réussie | Connexion établie vers Prometheus, Grafana et Cible | ✅ |
+| 6 | Version de Prometheus | `prometheus --version` | Une version est affichée | La commande affiche la version installée | ✅ |
+| 7 | Service Prometheus | `sudo systemctl status prometheus --no-pager` | `active (running)` | Service actif | ✅ |
+| 8 | Interface web Prometheus | Navigateur hôte → `http://192.168.56.10:9090` | Interface accessible | Interface accessible depuis l'hôte | ✅ |
+| 9 | Service Node Exporter | `systemctl status prometheus-node-exporter` sur `prometheus` et `cible` | `active (running)` sur les deux VM | Service actif sur les deux VM | ✅ |
+| 10 | Métriques de `cible` depuis `prometheus` | `curl -fsS http://192.168.56.12:9100/metrics \| grep '^node_memory_MemTotal_bytes'` | Métriques accessibles | `node_memory_MemTotal_bytes` retournée | ✅ |
+| 11 | Syntaxe `prometheus.yml` (Node Exporter) | `sudo promtool check config /etc/prometheus/prometheus.yml` | Configuration valide | `SUCCESS` | ✅ |
+| 12 | Points de collecte | Page `/classic/targets` | Trois points de collecte `UP` | Prometheus et les deux Node Exporter sont `UP` | ✅ |
+| 13 | Collecte Node Exporter | `up{job="node_exporter"}` | Valeur `1` pour les deux machines | `1` pour `prometheus` et `cible` | ✅ |
+| 14 | Mémoire totale | `node_memory_MemTotal_bytes{job="node_exporter"}` | Une valeur par machine | Une valeur affichée pour chacune des deux VM | ✅ |
+| 15 | Service Apache | `sudo systemctl status apache2 --no-pager` | `active (running)` | Service actif | ✅ |
+| 16 | Apache en local | `curl -I http://localhost` (sur `cible`) | `HTTP/1.1 200 OK` | `200 OK` | ✅ |
+| 17 | Apache depuis `prometheus` | `curl -I http://192.168.56.12` | `HTTP/1.1 200 OK` | `200 OK` | ✅ |
+| 18 | Apache depuis l'hôte | Navigateur → `http://192.168.56.12` | Page par défaut d'Apache | Page affichée | ✅ |
+| 19 | Service blackbox_exporter | `systemctl status prometheus-blackbox-exporter` | `active (running)` | Service actif (version 0.26.0) | ✅ |
+| 20 | Port blackbox_exporter | `sudo ss -ltnp \| grep 9115` | Écoute sur `9115` | Écoute sur `*:9115` | ✅ |
+| 21 | Sonde manuelle, Apache actif | `curl -s ".../probe?target=http://localhost&module=http_2xx"` | `probe_success 1` | `probe_success 1` et code HTTP `200` | ✅ |
+| 22 | **Panne simulée** : sonde manuelle, Apache arrêté | `sudo systemctl stop apache2` puis sonde | `probe_success 0` | `probe_success 0` | ✅ |
+| 23 | Syntaxe `prometheus.yml` (job blackbox) | `sudo promtool check config ...` | Configuration valide | `SUCCESS` | ✅ |
+| 24 | Point de collecte blackbox | Page `/classic/targets` | `blackbox_apache` `UP` | Point de collecte `UP` | ✅ |
+| 25 | **Panne simulée** : `probe_success` via Prometheus | `probe_success{job="blackbox_apache"}` avec Apache actif / arrêté / relancé | `1`, puis `0`, puis `1` | `1`, puis `0`, puis `1` | ✅ |
+| 26 | Snapshots | Vue Instantanés de VirtualBox | `01` à `04` visibles | Snapshots créés | ✅ |
+| 27 | Sécurité négative | À définir par le groupe | Accès refusé | À compléter | — |
+| 28 | Grafana | À définir (section Grafana) | À définir | À compléter | — |
+| 29 | Alertmanager / Discord | À définir (section Alertmanager) | Notification reçue sur Discord | À compléter | — |
+
+### Test 1 — Installation et réseau des VM {#sec-test-vm}
+
+Ce test valide l'installation de @sec-creation-vms : version de Debian, communication entre les VM, accès Internet par NAT et accès SSH depuis l'hôte. Une capture réalisée sur une VM ne remplace pas les vérifications à effectuer sur les deux autres.
+
+**Version de Debian.** Sur chaque VM :
+
+```bash
+cat /etc/os-release
+```
+
+Le résultat doit identifier Debian GNU/Linux 13 et le nom de code `trixie`.
+
+![Vérification de la version de Debian sur Prometheus.](images/03_verification_os_release.png){width=650}
+
+**Communication entre les VM.** Chaque VM teste **uniquement les deux autres machines**, et non elle-même :
+
+| Depuis la VM | Commandes à saisir |
+|---|---|
+| `prometheus` | `ping -c 3 grafana` puis `ping -c 3 cible` |
+| `grafana` | `ping -c 3 prometheus` puis `ping -c 3 cible` |
+| `cible` | `ping -c 3 prometheus` puis `ping -c 3 grafana` |
+
+```bash
+ping -c 3 grafana
+ping -c 3 cible
+```
+
+::: {.callout-note}
+Debian ajoute généralement dans `/etc/hosts` une ligne `127.0.1.1` associée au nom de la machine. Sur `prometheus`, la commande `ping prometheus` testerait donc la machine elle-même, et non le réseau host-only : ce test n'a pas d'intérêt.
+:::
+
+![Tests de communication depuis Prometheus vers Grafana et Cible.](images/03_verification_ping_prometheus.png){width=650}
+
+**Accès aux dépôts Debian.** Sur chaque VM :
+
+```bash
+sudo apt update
+```
+
+La commande doit se terminer sans erreur de téléchargement ou de résolution de noms.
+
+![Exécution de sudo apt update sur Prometheus.](images/03_verification_apt_update.png){width=650}
+
+**Connexion SSH depuis Windows.** Depuis PowerShell sur la machine hôte :
+
+```powershell
+ssh kevatoruser@192.168.56.10
+```
+
+Une fois connecté :
+
+```bash
+hostname
+whoami
+```
+
+Résultats obtenus :
+
+```text
+prometheus
+kevatoruser
+```
+
+Le test est répété vers `192.168.56.11` et `192.168.56.12`, avec l'identifiant créé sur chaque VM.
+
+![Connexion SSH depuis PowerShell vers Prometheus avec l'utilisateur kevatoruser.](images/03_verification_ssh_prometheus.png){width=650}
+
+### Test 2 — Collecte des métriques système
+
+Ce test valide @sec-install-prometheus : la page `/classic/targets` affiche les trois points de collecte à `UP`, et la requête `up{job="node_exporter"}` retourne `1` pour `prometheus` et pour `cible`. Les requêtes de mémoire et de processeur renvoient une valeur par machine. Les captures correspondantes figurent aux étapes 6 et 7 de cette installation.
+
+### Test 3 — Panne simulée : arrêt d'Apache
+
+Ce test valide l'élément inédit du projet : distinguer une panne du service d'une panne de la machine.
+
+```bash
+# Sur la VM cible
+sudo systemctl stop apache2
+curl -s "http://localhost:9115/probe?target=http://localhost&module=http_2xx" | grep '^probe_success'
+# → probe_success 0
+sudo systemctl start apache2
+```
+
+Dans Prometheus, `probe_success{job="blackbox_apache"}` vaut `1` avec Apache actif, passe à `0` pendant l'arrêt, puis revient à `1` après redémarrage. Pendant ce temps, le point de collecte `blackbox_apache` et les Node Exporter restent `UP` : la machine est saine, seul le service web est en panne. Les captures sont aux étapes 6 et 9 de @sec-install-blackbox.
+
+### Test 4 — Sécurité négative
+
+À compléter par le groupe.
+
+## Problèmes rencontrés
+
+**1. [Titre du problème]**
+
+*Symptôme :* …
+
+*Cause :* …
+
+*Solution :* …
+
+---
+
+**2. [Titre du problème]**
+
+*Symptôme :* …
+
+*Cause :* …
+
+*Solution :* …
+
+## Distribution des tâches
+
+| Membre | Tâches réalisées |
+|---|---|
+| Marouane Aarrass | … |
+| Kévin Akator | … |
+| Fodé Bangura | … |
+| Jordi van Cuijlenborg | … |
+
+## Améliorations possibles
+
+- **Sonde depuis une autre VM :** le blackbox_exporter teste Apache localement depuis la VM `cible` (`http://localhost`). Le déplacer sur la VM `prometheus` et sonder `http://192.168.56.12` permettrait d'évaluer aussi le chemin réseau, et donc de détecter une coupure réseau en plus d'un arrêt d'Apache.
+- **Pare-feu sur les VM :** aucun pare-feu n'est actif ; les ports `9090`, `9100` et `9115` sont ouverts à tout le réseau host-only. Des règles `nftables` limitant `9100` et `9115` à `192.168.56.10` réduiraient la surface d'exposition.
+- **Authentification et TLS :** les interfaces Prometheus et exporters sont en HTTP sans authentification. Le fichier `web.yml` (`--web.config.file`) de Prometheus et des exporters permet d'activer l'authentification basique et TLS.
+
+## Conclusion
+
+Les étapes documentées mettent en place les VM et leur réseau, Prometheus, Node Exporter sur `prometheus` et `cible`, Apache, puis une sonde HTTP blackbox_exporter reliée à Prometheus. Les vérifications de la section 6 montrent que la collecte système et la détection d'un arrêt d'Apache fonctionnent. La visualisation Grafana, la gestion des alertes et la notification Discord restent à finaliser.
+
+…
