@@ -301,30 +301,36 @@ Nous allons créer un tableau de bord nommé `Supervision du laboratoire` avec q
 
 #### 1. Créer un nouveau tableau de bord
 
-Dans Grafana :
+Dans Grafana (toujours sur la page windows) :
 
 1. Ouvrir **Dashboards** dans le menu de gauche.
 2. Cliquer sur **New**, puis **New dashboard**.
-3. Cliquer sur **Add visualization**.
-4. Sélectionner la source de données **Prometheus**.
+3. Cliquer sur **Add new element (si le tableau de droite n'est pas encore ouvert)**. (voir image add new element)
+4. Appuyer sur la croix bleu de la section Panel **Add new panel button**. (voir image add panel button)
+5. Sélectionner **Configure visualization**. (voir image configure_visualization)
+6. Sélectionner la source de données **Prometheus**. (voir image data source prometheus)
 
 Un écran de création de panneau apparaît.
 
 #### 2. Ajouter une requête dans un panneau
 
 Pour chaque panneau :
+1. Repérer la zone Queries, située sous le graphique.
+2. Vérifier que la source de données Prometheus est sélectionnée. Elle apparaît à côté de Data source.
+3. Sélectionner le mode Code (à côté de Builder). (voir image selection code)
+4. Cliquer dans le champ Enter a PromQL query....
+5. Copier cette requete : 
+100 * (1 - avg by (machine) (rate(node_cpu_seconds_total{job="node_exporter",mode="idle"}[5m])))
+6. Cliquer sur Run queries pour exécuter la requête.
+7. Dans All visualizations (en haut a droite), choisir le type de visualisation indiqué pour le panneau (Stat ou Time series).
+8. Configurer le titre du panneau si nécessaire .
+9. Cliquer sur Back pour revenir au tableau de bord, puis sur Save pour enregistrer les modifications.
+Pour ajouter le panneau suivant, cliquer sur le bouton + du tableau de bord, choisir Visualization, puis répéter les étapes ci-dessus.
 
-1. Repérer la zone de requête Prometheus.
-2. Sélectionner le mode **Code** si nécessaire.
-3. Effacer la requête déjà présente.
-4. Copier la requête indiquée pour le panneau.
-5. Dans les options du panneau, définir son titre et son type de visualisation.
-6. Cliquer sur **Apply** pour enregistrer le panneau et revenir au tableau de bord.
+::: 
+Les intitulés et l'emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Dans les versions récentes, le bouton Configure visualization permet d'accéder à l'éditeur du panneau. Le bouton Apply peut être remplacé par Back, suivi de Save pour enregistrer le tableau de bord.
 
-Pour ajouter le panneau suivant, cliquer sur **Add** puis **Visualization**, et sélectionner de nouveau Prometheus.
-
-::: {.callout-note}
-Les intitulés et l'emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Les requêtes ci-dessous utilisent les noms de jobs et l'étiquette `machine` définis dans les sections 04 et 05.
+Les requêtes ci-dessous utilisent les noms de jobs et l'étiquette machine définis dans les sections 04 et 05.
 :::
 
 #### 3. Panneau 1 — Disponibilité Apache
@@ -332,7 +338,7 @@ Les intitulés et l'emplacement de certains boutons peuvent varier légèrement 
 Ce panneau indique si Apache répond à la sonde HTTP.
 
 - **Titre :** `Disponibilité Apache`
-- **Visualisation :** `Stat`
+- **Visualisation :** `Stat` (appuyer sur all visualization ou change en haut a droite et selectionner stat)
 - **Requête :**
 
 ```promql
@@ -347,11 +353,12 @@ Interprétation :
 | `0` | Apache ne répond pas |
 
 Dans les options du panneau, ouvrir **Value mappings** et ajouter :
+(appuyer sur Add a new mapping)
 
 - valeur `1` → texte `UP` ;
 - valeur `0` → texte `DOWN`.
 
-Cliquer sur **Apply**.
+Cliquer sur **UPDATE**.
 
 #### 4. Panneau 2 — État des machines
 
