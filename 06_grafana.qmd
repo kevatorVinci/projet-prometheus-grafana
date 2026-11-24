@@ -10,92 +10,246 @@ toc-depth: 3
 
 ### Objectif
 
-Cette section termine la chaîne de supervision commencée dans les sections précédentes.
+Installer Grafana sur la VM `grafana`, le connecter à Prometheus, puis créer un tableau de bord permettant de visualiser :
 
-- **Prometheus** collecte les métriques et les stocke sur la VM `prometheus`.
-- **Node Exporter** fournit les informations sur le processeur et la mémoire des machines.
-- **blackbox_exporter** vérifie si Apache répond.
-- **Grafana** affiche ces informations dans un tableau de bord.
+- l'état des deux machines supervisées ;
+- l'utilisation du processeur ;
+- l'utilisation de la mémoire ;
+- la disponibilité du serveur Apache.
 
-Dans cette section, nous installons Grafana sur la VM `grafana`, puis nous le connectons à Prometheus.
+Grafana est l'interface de visualisation. Il ne collecte pas directement les métriques : il interroge Prometheus, qui les a déjà récupérées auprès de Node Exporter et de blackbox_exporter.
 
 ### Architecture utilisée
 
-| VM | Adresse IP host-only | Composant | Port TCP |
-|---|---|---|---:|
+| VM | Adresse IP host-only | Composants | Ports TCP |
+|---|---|---|---|
 | `prometheus` | `192.168.56.10` | Prometheus | `9090` |
 | `grafana` | `192.168.56.11` | Grafana | `3000` |
-| `cible` | `192.168.56.12` | Node Exporter, Apache et blackbox_exporter | `9100`, `80`, `9115` |
+| `cible` | `192.168.56.12` | Node Exporter, Apache, blackbox_exporter | `9100`, `80`, `9115` |
 
-Grafana ne contacte pas directement les exporters. Il interroge Prometheus, qui possède déjà les métriques.
+Grafana interroge Prometheus. Prometheus récupère les métriques de Node Exporter et le résultat des sondes blackbox_exporter.
 
 ```{mermaid}
 flowchart LR
-  subgraph VM1["VM prometheus : 192.168.56.10"]
-    P["Prometheus :9090"]
-  end
-  subgraph VM2["VM grafana : 192.168.56.11"]
-    G["Grafana :3000"]
-  end
-  subgraph VM3["VM cible : 192.168.56.12"]
-    N["Node Exporter :9100"]
-    B["blackbox_exporter :9115"]
-    A["Apache :80"]
-  end
-  N -->|"métriques système"| P
-  B -->|"résultat de la sonde"| P
-  B -->|"teste"| A
-  G -->|"requêtes"| P
+  H["Navigateur Windows"] -->|"http://192.168.56.11:3000"| G["Grafana<br/>VM grafana"]
+  G -->|"requêtes PromQL"| P["Prometheus<br/>192.168.56.10:9090"]
+  N["Node Exporter<br/>VM prometheus et VM cible"] -->|"métriques système"| P
+  B["blackbox_exporter<br/>192.168.56.12:9115"] -->|"résultat de la sonde"| P
+  B -->|"vérifie"| A["Apache<br/>192.168.56.12:80"]
 ```
 
 ### Prérequis
 
 Avant de commencer :
 
-- les trois VM doivent être démarrées ;
-- Prometheus doit fonctionner sur `192.168.56.10:9090` ;
-- les deux points de collecte Node Exporter doivent être `UP` dans Prometheus ;
-- le job `blackbox_apache` doit être `UP` et `probe_success` doit valoir `1` ;
-- la VM `grafana` doit avoir accès à Internet par sa carte NAT ;
-- l’utilisateur standard de Debian doit pouvoir utiliser `sudo`.
+- la VM `grafana` doit avoir Debian installé ;
+- son nom d'hôte doit être `grafana` ;
+- sa carte NAT doit permettre l'accès à Internet ;
+- sa carte Host-only doit avoir l'adresse `192.168.56.11/24` ;
+- l'utilisateur Debian doit pouvoir utiliser `sudo`.
 
-::: {.callout-warning}
-Ne pas commencer la configuration du tableau de bord si les collectes ne fonctionnent pas déjà. Si les données sont absentes, vérifier d’abord les sections `04_prometheus_node_exporter.qmd` et `05_apache_black_exporter.qmd`.
+Pour obtenir un tableau de bord complet, les installations des sections précédentes doivent également être terminées :
+
+- la VM `prometheus` doit avoir Prometheus installé et actif ;
+- Node Exporter doit fonctionner sur `prometheus` et `cible` ;
+- Apache et blackbox_exporter doivent fonctionner sur `cible` ;
+- le job `blackbox_apache` doit être configuré dans Prometheus.
+
+::: {.callout-note}
+Les prérequis concernant Prometheus, Node Exporter, Apache et blackbox_exporter sont nécessaires pour afficher les métriques. Ils ne sont pas nécessaires pour installer Grafana lui-même. Si les sections 04 et 05 ne sont pas encore terminées, effectuer les étapes d'installation de Grafana, puis revenir à la connexion Prometheus et au tableau de bord lorsque les services seront disponibles.
 :::
 
 ::: {.callout-tip}
-Les commandes `bash` de cette section sont à exécuter sur la VM `grafana`. Les manipulations de création du tableau de bord se font dans le navigateur de la machine hôte (Windows).
+Les commandes Linux de cette section sont à exécuter dans la console de la VM `grafana`, sauf indication contraire. Les manipulations de configuration du tableau de bord se font dans le navigateur Windows.
 :::
 
 ### Étape 1 : vérifier la VM grafana
 
-Ouvrir une session sur la VM `grafana`, puis saisir :
+Ouvrir une session sur la VM `grafana`.
+
+#### 1. Vérifier le nom de la machine
 
 ```bash
 hostname
 ```
 
-Le résultat attendu est :
+Résultat attendu :
 
 ```text
 grafana
 ```
 
-Vérifier ensuite son adresse IP :
+#### 2. Vérifier les interfaces réseau
 
 ```bash
 ip -br a
 ```
 
-L’interface host-only doit posséder l’adresse :
+Résultat attendu (les adresses IPv6 peuvent être différentes) :
 
 ```text
-192.168.56.11/24
+lo       UNKNOWN   127.0.0.1/8
+enp0s3   UP        10.0.2.15/24
+enp0s8   UP        192.168.56.11/24
 ```
 
-### Étape 2 : vérifier l’accès à Prometheus
+- `enp0s3` correspond normalement à la carte NAT et permet l'accès à Internet.
+- `enp0s8` correspond normalement à la carte Host-only et permet la communication avec les autres VM.
 
-Toujours sur la VM `grafana`, exécuter :
+::: {.callout-warning}
+Si `enp0s8` est `DOWN` ou ne possède pas l'adresse `192.168.56.11/24`, ne pas poursuivre. Vérifier la carte 2 dans VirtualBox et la configuration de `/etc/network/interfaces` réalisée dans la section 03.
+:::
+
+### Étape 2 : mettre Debian à jour et installer les outils nécessaires
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
+
+#### 1. Mettre à jour la liste des paquets
+
+```bash
+sudo apt update
+```
+
+#### 2. Installer les outils nécessaires
+
+```bash
+sudo apt install -y curl wget gpg ca-certificates apt-transport-https
+```
+
+Ces outils servent à télécharger la clé du dépôt Grafana, à ajouter le dépôt et à vérifier les réponses HTTP de Grafana et de Prometheus.
+
+::: {.callout-note}
+La commande `curl` est installée ici. Si elle n'est pas disponible avant cette étape, c'est normal : elle n'est pas forcément installée dans Debian de base.
+:::
+
+### Étape 3 : ajouter le dépôt officiel de Grafana
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
+
+#### 1. Créer le dossier des clés APT
+
+```bash
+sudo mkdir -p /etc/apt/keyrings
+```
+
+#### 2. Télécharger et enregistrer la clé Grafana
+
+```bash
+wget -q -O - https://apt.grafana.com/gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/grafana.gpg > /dev/null
+```
+
+Donner les droits de lecture sur la clé :
+
+```bash
+sudo chmod 644 /etc/apt/keyrings/grafana.gpg
+```
+
+Vérifier que le fichier existe :
+
+```bash
+ls -l /etc/apt/keyrings/grafana.gpg
+```
+
+#### 3. Ajouter le dépôt Grafana
+
+```bash
+echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main" | sudo tee /etc/apt/sources.list.d/grafana.list
+```
+
+#### 4. Actualiser la liste des paquets
+
+```bash
+sudo apt update
+```
+
+La sortie doit mentionner `apt.grafana.com` sans erreur de dépôt ou de signature.
+
+### Étape 4 : installer et démarrer Grafana
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
+
+#### 1. Installer le paquet Grafana
+
+```bash
+sudo apt install -y grafana
+```
+
+#### 2. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now grafana-server
+```
+
+Cette commande active le démarrage automatique de Grafana et démarre immédiatement le service.
+
+#### 3. Vérifier l'état du service
+
+```bash
+sudo systemctl status grafana-server --no-pager
+```
+
+Le résultat doit contenir :
+
+```text
+Active: active (running)
+```
+
+#### 4. Vérifier que l'API locale répond
+
+Attendre quelques secondes, puis exécuter :
+
+```bash
+curl -fsS http://localhost:3000/api/health
+```
+
+La réponse doit contenir notamment :
+
+```text
+"database":"ok"
+```
+
+#### 5. Vérifier le port d'écoute
+
+```bash
+sudo ss -ltnp | grep 3000
+```
+
+Une ligne `LISTEN` doit apparaître pour le port `3000`.
+
+::: {.callout-warning}
+Si le service n'est pas `active (running)`, consulter les journaux avant de poursuivre :
+
+```bash
+sudo journalctl -u grafana-server -n 50 --no-pager
+```
+:::
+
+### Étape 5 : ouvrir Grafana dans le navigateur
+
+Cette étape se fait sur le navigateur de la machine hôte (Windows), et non dans le terminal de la VM.
+
+1. Ouvrir un navigateur sur Windows.
+2. Saisir l'adresse suivante :
+
+   ```text
+   http://192.168.56.11:3000
+   ```
+
+3. La page de connexion Grafana doit apparaître.
+4. Utiliser les identifiants initiaux :
+   - utilisateur : `admin` ;
+   - mot de passe : `admin`.
+5. Grafana demande de définir un nouveau mot de passe. En choisir un et le conserver.
+
+::: {.callout-warning}
+Ne pas conserver le mot de passe initial. Ne pas placer le nouveau mot de passe dans le dépôt Git ni dans une capture d'écran.
+:::
+
+### Étape 6 : vérifier l'accès à Prometheus
+
+Cette étape nécessite que la VM `prometheus` soit démarrée et que Prometheus fonctionne sur le port `9090`.
+
+Depuis la console de la VM `grafana`, exécuter :
 
 ```bash
 curl -fsS http://192.168.56.10:9090/-/ready
@@ -108,98 +262,14 @@ Prometheus Server is Ready.
 ```
 
 ::: {.callout-warning}
-Si la commande échoue, ne pas continuer. Vérifier que la VM `prometheus` est démarrée, que Prometheus fonctionne et que les deux VM communiquent sur le réseau host-only.
+Si `curl` indique `Connection refused`, vérifier que Prometheus est démarré sur la VM `prometheus`. Si la commande expire ou indique que l'hôte est inaccessible, vérifier les adresses IP et le réseau Host-only des deux VM.
+
+Si les sections 04 et 05 ne sont pas terminées, arrêter ici et reprendre cette étape après leur réalisation. Grafana peut déjà être installé et accessible dans le navigateur.
 :::
 
-### Étape 3 : installer Grafana
+### Étape 7 : connecter Grafana à Prometheus
 
-Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
-
-#### 1. Installer les outils nécessaires
-
-```bash
-sudo apt update
-sudo apt install -y wget gpg apt-transport-https
-```
-
-#### 2. Ajouter la clé du dépôt Grafana
-
-```bash
-sudo mkdir -p /etc/apt/keyrings
-wget -q -O - https://apt.grafana.com/gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/grafana.gpg > /dev/null
-sudo chmod 644 /etc/apt/keyrings/grafana.gpg
-```
-
-#### 3. Ajouter le dépôt Grafana
-
-```bash
-echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main" | sudo tee /etc/apt/sources.list.d/grafana.list
-```
-
-#### 4. Installer Grafana
-
-```bash
-sudo apt update
-sudo apt install -y grafana
-```
-
-### Étape 4 : démarrer et vérifier Grafana
-
-#### 1. Activer et démarrer le service
-
-```bash
-sudo systemctl enable --now grafana-server
-```
-
-#### 2. Vérifier son état
-
-```bash
-sudo systemctl status grafana-server --no-pager
-```
-
-Le résultat doit contenir :
-
-```text
-Active: active (running)
-```
-
-#### 3. Vérifier que Grafana répond
-
-```bash
-curl -fsS http://localhost:3000/api/health
-```
-
-La réponse doit indiquer que la base de données est opérationnelle, notamment avec :
-
-```text
-"database":"ok"
-```
-
-### Étape 5 : ouvrir Grafana dans le navigateur
-
-Cette étape se fait sur le navigateur de la machine hôte (Windows), et non dans le terminal de la VM.
-
-1. Ouvrir un navigateur.
-2. Saisir l’adresse suivante :
-
-   ```text
-   http://192.168.56.11:3000
-   ```
-
-3. Se connecter avec les identifiants initiaux :
-   - utilisateur : `admin`
-   - mot de passe : `admin`
-4. Grafana demande de choisir un nouveau mot de passe. En définir un et le conserver.
-
-::: {.callout-warning}
-Ne pas utiliser le mot de passe initial après la première connexion. Ne jamais placer le nouveau mot de passe dans le dépôt Git ou dans une capture d’écran.
-:::
-
-### Étape 6 : connecter Grafana à Prometheus
-
-Grafana doit maintenant savoir où récupérer les métriques.
-
-Dans l’interface Grafana :
+Cette étape se fait dans l'interface web de Grafana, depuis Windows.
 
 1. Dans le menu de gauche, ouvrir **Connections**.
 2. Cliquer sur **Data sources**.
@@ -214,37 +284,27 @@ Dans l’interface Grafana :
 6. Descendre en bas de la page.
 7. Cliquer sur **Save & test**.
 
-Le résultat attendu est un message indiquant que la source de données fonctionne.
+Le résultat attendu est un message confirmant que la source de données fonctionne.
 
 ::: {.callout-note}
-Il faut saisir `192.168.56.10`, et non `localhost`. Depuis la VM `grafana`, `localhost` désignerait la VM Grafana elle-même, pas la VM Prometheus.
+Utiliser `192.168.56.10` et non `localhost`. Depuis la VM `grafana`, `localhost` désigne la VM Grafana elle-même, pas la VM Prometheus.
 :::
 
-::: {.callout-warning title="Si la connexion échoue"}
-Sur la VM `grafana`, exécuter de nouveau :
-
-```bash
-curl -fsS http://192.168.56.10:9090/-/ready
-```
-
-Si cette commande échoue, corriger la communication réseau ou le service Prometheus avant de poursuivre.
-:::
-
-### Étape 7 : créer le tableau de bord
+### Étape 8 : créer le tableau de bord
 
 Nous allons créer un tableau de bord nommé `Supervision du laboratoire` avec quatre panneaux :
 
-1. disponibilité d’Apache ;
+1. disponibilité d'Apache ;
 2. état des machines supervisées ;
 3. utilisation du processeur ;
 4. utilisation de la mémoire.
 
-#### 1. Créer un tableau de bord
+#### 1. Créer un nouveau tableau de bord
 
 Dans Grafana :
 
 1. Ouvrir **Dashboards** dans le menu de gauche.
-2. Cliquer sur **New** puis **New dashboard**.
+2. Cliquer sur **New**, puis **New dashboard**.
 3. Cliquer sur **Add visualization**.
 4. Sélectionner la source de données **Prometheus**.
 
@@ -254,17 +314,17 @@ Un écran de création de panneau apparaît.
 
 Pour chaque panneau :
 
-1. Repérer la zone de requête Prometheus en bas de l’écran.
+1. Repérer la zone de requête Prometheus.
 2. Sélectionner le mode **Code** si nécessaire.
 3. Effacer la requête déjà présente.
-4. Copier la requête indiquée dans le panneau correspondant ci-dessous.
+4. Copier la requête indiquée pour le panneau.
 5. Dans les options du panneau, définir son titre et son type de visualisation.
 6. Cliquer sur **Apply** pour enregistrer le panneau et revenir au tableau de bord.
 
 Pour ajouter le panneau suivant, cliquer sur **Add** puis **Visualization**, et sélectionner de nouveau Prometheus.
 
 ::: {.callout-note}
-Les intitulés et l’emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Les requêtes PromQL ci-dessous correspondent aux noms de jobs et à l’étiquette `machine` configurés dans les sections 04 et 05.
+Les intitulés et l'emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Les requêtes ci-dessous utilisent les noms de jobs et l'étiquette `machine` définis dans les sections 04 et 05.
 :::
 
 #### 3. Panneau 1 — Disponibilité Apache
@@ -286,7 +346,7 @@ Interprétation :
 | `1` | Apache répond |
 | `0` | Apache ne répond pas |
 
-Dans les options du panneau, ouvrir **Value mappings** et ajouter les correspondances suivantes :
+Dans les options du panneau, ouvrir **Value mappings** et ajouter :
 
 - valeur `1` → texte `UP` ;
 - valeur `0` → texte `DOWN`.
@@ -295,7 +355,7 @@ Cliquer sur **Apply**.
 
 #### 4. Panneau 2 — État des machines
 
-Ce panneau indique si Prometheus arrive à collecter les métriques de chaque machine.
+Ce panneau indique si Prometheus arrive à collecter les métriques des machines.
 
 - **Titre :** `État des machines`
 - **Visualisation :** `Stat`
@@ -309,19 +369,19 @@ Les deux machines attendues sont `prometheus` et `cible`.
 
 Dans les options du panneau :
 
-1. Dans **Value options**, choisir l’affichage de toutes les séries si cette option est proposée.
+1. Dans **Value options**, choisir l'affichage de toutes les séries si cette option est proposée.
 2. Dans **Standard options**, choisir **Value** comme unité.
 3. Dans **Value mappings**, ajouter `1` → `UP` et `0` → `DOWN`.
 
 Cliquer sur **Apply**.
 
 ::: {.callout-note}
-La VM `grafana` n’apparaît pas dans ce panneau : le document 04 configure Node Exporter uniquement sur les VM `prometheus` et `cible`.
+La VM `grafana` n'apparaît pas dans ce panneau : la section 04 installe Node Exporter uniquement sur les VM `prometheus` et `cible`.
 :::
 
 #### 5. Panneau 3 — Utilisation du processeur
 
-Ce panneau affiche le pourcentage d’utilisation moyenne du processeur.
+Ce panneau affiche le pourcentage d'utilisation du processeur.
 
 - **Titre :** `Utilisation du processeur`
 - **Visualisation :** `Time series`
@@ -338,8 +398,8 @@ Ce panneau affiche le pourcentage d’utilisation moyenne du processeur.
 
 Dans les options du panneau :
 
-1. Dans **Standard options**, choisir l’unité **Percent (0-100)**.
-2. Vérifier que les deux séries `prometheus` et `cible` sont affichées.
+1. Dans **Standard options**, choisir l'unité **Percent (0-100)**.
+2. Vérifier que les séries `prometheus` et `cible` sont affichées.
 3. Cliquer sur **Apply**.
 
 #### 6. Panneau 4 — Utilisation de la mémoire
@@ -361,15 +421,15 @@ Ce panneau affiche le pourcentage de mémoire utilisée sur chaque machine.
 
 Dans les options du panneau :
 
-1. Dans **Standard options**, choisir l’unité **Percent (0-100)**.
-2. Vérifier que les deux séries `prometheus` et `cible` sont affichées.
+1. Dans **Standard options**, choisir l'unité **Percent (0-100)**.
+2. Vérifier que les séries `prometheus` et `cible` sont affichées.
 3. Cliquer sur **Apply**.
 
 #### 7. Enregistrer le tableau de bord
 
 Une fois les quatre panneaux ajoutés :
 
-1. Cliquer sur **Save dashboard** (icône de sauvegarde).
+1. Cliquer sur **Save dashboard**.
 2. Saisir le nom :
 
    ```text
@@ -378,25 +438,31 @@ Une fois les quatre panneaux ajoutés :
 
 3. Cliquer sur **Save** pour confirmer.
 
-Le tableau de bord doit maintenant afficher quatre panneaux.
+Le tableau de bord doit maintenant afficher les quatre panneaux.
 
-### Étape 8 : tester la disponibilité d’Apache depuis Grafana
+### Étape 9 : tester la disponibilité d'Apache depuis Grafana
 
-Ce test vérifie que le panneau Grafana reflète bien l’arrêt et le redémarrage d’Apache.
+Ce test vérifie que le panneau Grafana reflète l'arrêt et le redémarrage d'Apache.
 
-#### 1. Vérifier l’état initial
+#### 1. Vérifier l'état initial
 
 Sur le tableau de bord Grafana, le panneau `Disponibilité Apache` doit afficher `UP` (valeur `1`).
 
 #### 2. Arrêter Apache
 
-Ouvrir une session sur la VM `cible` et vérifier la machine :
+Ouvrir une session sur la VM `cible`.
+
+Vérifier la machine :
 
 ```bash
 hostname
 ```
 
-Le résultat attendu est `cible`.
+Résultat attendu :
+
+```text
+cible
+```
 
 Arrêter Apache :
 
@@ -431,28 +497,32 @@ Active: active (running)
 Attendre environ 30 secondes, puis actualiser le tableau de bord. Le panneau `Disponibilité Apache` doit afficher de nouveau `UP` (valeur `1`).
 
 ::: {.callout-warning}
-Ne pas oublier de redémarrer Apache après le test. Ce test est le même principe que celui effectué dans la section 05, mais le résultat est maintenant visible dans Grafana.
+Ne pas oublier de redémarrer Apache après le test.
 :::
 
-### Étape 9 : tableau de vérification
+### Étape 10 : tableau de vérification
 
-Compléter la colonne « Résultat obtenu » après avoir effectué les tests sur les VM.
+Compléter la colonne « Résultat obtenu » après avoir réellement effectué chaque test.
 
 | Test | Résultat attendu | Résultat obtenu |
 |---|---|---|
+| Nom de la VM | `grafana` | À compléter |
+| Adresse Host-only | `192.168.56.11/24` | À compléter |
 | Service `grafana-server` | `active (running)` | À compléter |
-| Accès à `http://192.168.56.11:3000` | Page de connexion Grafana accessible | À compléter |
+| API locale Grafana | `"database":"ok"` | À compléter |
+| Accès à `http://192.168.56.11:3000` | Page de connexion accessible | À compléter |
+| Accès à Prometheus | `Prometheus Server is Ready.` | À compléter |
 | Source de données Prometheus | `Save & test` réussi | À compléter |
-| Panneau `Disponibilité Apache` | `UP` lorsque Apache fonctionne | À compléter |
-| Panneau `État des machines` | `prometheus` et `cible` visibles | À compléter |
-| Panneau `Utilisation du processeur` | Deux séries avec des valeurs en pourcentage | À compléter |
-| Panneau `Utilisation de la mémoire` | Deux séries avec des valeurs en pourcentage | À compléter |
-| Arrêt d’Apache sur `cible` | Le panneau passe à `DOWN` | À compléter |
-| Redémarrage d’Apache | Le panneau revient à `UP` | À compléter |
+| Panneau disponibilité Apache | `UP` lorsque Apache fonctionne | À compléter |
+| Panneau état des machines | `prometheus` et `cible` visibles | À compléter |
+| Panneau utilisation du processeur | Deux séries avec des valeurs en pourcentage | À compléter |
+| Panneau utilisation de la mémoire | Deux séries avec des valeurs en pourcentage | À compléter |
+| Arrêt d'Apache | Le panneau passe à `DOWN` | À compléter |
+| Redémarrage d'Apache | Le panneau revient à `UP` | À compléter |
 
-### Étape 10 : créer un snapshot VirtualBox
+### Étape 11 : créer un snapshot VirtualBox
 
-Après avoir vérifié que Grafana fonctionne et que le tableau de bord est enregistré, créer un snapshot de la VM `grafana`.
+Après avoir terminé les tests et vérifié qu'Apache fonctionne de nouveau :
 
 1. Sur la VM `grafana`, éteindre proprement Debian :
 
@@ -466,7 +536,7 @@ Après avoir vérifié que Grafana fonctionne et que le tableau de bord est enre
 5. Nommer le snapshot :
 
    ```text
-   05-grafana
+   06-grafana
    ```
 
 6. Redémarrer la VM `grafana`.
@@ -475,42 +545,29 @@ Après avoir vérifié que Grafana fonctionne et que le tableau de bord est enre
 
 | Symptôme | Vérification ou action |
 |---|---|
-| La page Grafana ne s’ouvre pas | Vérifier `grafana-server`, l’adresse `192.168.56.11` et le port `3000` |
-| `curl` vers Prometheus échoue depuis Grafana | Vérifier que Prometheus fonctionne sur `.10` et que les deux VM communiquent |
-| `Save & test` échoue | Vérifier l’URL `http://192.168.56.10:9090` et l’accès réseau depuis la VM `grafana` |
-| Le panneau affiche `No data` | Vérifier les noms de jobs et les métriques dans Prometheus |
-| Le panneau Apache reste `UP` après l’arrêt | Attendre plusieurs collectes et vérifier `probe_success{job="blackbox_apache"}` dans Prometheus |
-| Les machines n’apparaissent pas | Vérifier `up{job="node_exporter"}` dans Prometheus |
-| Le graphique CPU ne montre pas encore de valeur | Attendre quelques minutes pour disposer de plusieurs échantillons |
+| `curl: command not found` | Installer curl avec `sudo apt update` puis `sudo apt install -y curl`. |
+| `Unable to locate package grafana` | Vérifier le dépôt dans `/etc/apt/sources.list.d/grafana.list`, puis exécuter `sudo apt update`. |
+| Le service Grafana ne démarre pas | Exécuter `sudo journalctl -u grafana-server -n 50 --no-pager`. |
+| L'interface web ne s'ouvre pas | Vérifier l'adresse `192.168.56.11`, le service et le port 3000 avec `sudo ss -ltnp \| grep 3000`. |
+| `Save & test` échoue | Tester `curl -fsS http://192.168.56.10:9090/-/ready` depuis la VM `grafana`. |
+| Un panneau affiche `No data` | Vérifier la période et tester la requête directement dans Prometheus. |
+| Apache ne passe pas à `DOWN` | Vérifier que le job `blackbox_apache` est actif et que `probe_success` passe à `0`. |
+| Les machines n'apparaissent pas | Vérifier `up{job="node_exporter"}` dans Prometheus. |
 
-#### Vérifier les métriques directement dans Prometheus
+Pour consulter les journaux de Grafana :
 
-Depuis le navigateur de la machine hôte, ouvrir :
-
-```text
-http://192.168.56.10:9090/classic/graph
+```bash
+sudo journalctl -u grafana-server -n 50 --no-pager
 ```
-
-Saisir les requêtes suivantes séparément et cliquer sur **Execute** :
-
-```promql
-up{job="node_exporter"}
-```
-
-```promql
-probe_success{job="blackbox_apache"}
-```
-
-Les deux résultats permettent de vérifier si les données arrivent bien dans Prometheus avant de chercher un problème dans Grafana.
 
 ### Résultat attendu
 
 À la fin de cette section :
 
-- Grafana fonctionne sur la VM `grafana` à l’adresse `192.168.56.11:3000` ;
+- Grafana fonctionne sur la VM `grafana` à l'adresse `192.168.56.11:3000` ;
 - Grafana utilise Prometheus (`192.168.56.10:9090`) comme source de données ;
-- le tableau de bord `Supervision du laboratoire` affiche l’état des machines, l’utilisation du processeur, l’utilisation de la mémoire et la disponibilité d’Apache ;
+- le tableau de bord `Supervision du laboratoire` affiche l'état des machines, l'utilisation du processeur, l'utilisation de la mémoire et la disponibilité d'Apache ;
 - le panneau Apache passe à `DOWN` lorsque le service est arrêté et revient à `UP` après son redémarrage ;
-- le snapshot `05-grafana` est créé.
+- le snapshot `06-grafana` est créé.
 
-Les notifications en cas de panne sont traitées dans la section `07_alertmanager.qmd`. 
+Les notifications en cas de panne sont traitées dans la section `07_alertmanager.qmd`.
