@@ -314,18 +314,17 @@ Un écran de création de panneau apparaît.
 
 #### 2. Ajouter une requête dans un panneau
 
-Pour chaque panneau :
-1. Repérer la zone Queries, située sous le graphique.
+Pour chaque panneau (repéter cela 4 fois en ajustant le titre, la visualisation et la requete selon les panneaux de la section 3 ci dessous):
+1. Repérer la zone Queries, située sous le graphique. (voir image zone query)
 2. Vérifier que la source de données Prometheus est sélectionnée. Elle apparaît à côté de Data source.
 3. Sélectionner le mode Code (à côté de Builder). (voir image selection code)
 4. Cliquer dans le champ Enter a PromQL query....
-5. Copier cette requete : 
-100 * (1 - avg by (machine) (rate(node_cpu_seconds_total{job="node_exporter",mode="idle"}[5m])))
+5. Copier la requete correspondant au panneau (voir section 3 en dessous, chaque panneau possède une requete)
 6. Cliquer sur Run queries pour exécuter la requête.
 7. Dans All visualizations (en haut a droite), choisir le type de visualisation indiqué pour le panneau (Stat ou Time series).
-8. Configurer le titre du panneau si nécessaire .
-9. Cliquer sur Back pour revenir au tableau de bord, puis sur Save pour enregistrer les modifications.
-Pour ajouter le panneau suivant, cliquer sur le bouton + du tableau de bord, choisir Visualization, puis répéter les étapes ci-dessus.
+8. Configurer le titre du panneau dans title (voir le titre e chaque panneau section 3) . (voir image title_panneau)
+9. Cliquer sur Back en haut a droite pour revenir au tableau de bord, puis sur Save pour enregistrer les modifications.
+Pour ajouter le panneau suivant, cliquer sur le bouton enter edit mode (voir image edit mode) et repéter cela pour chaque panneau.
 
 ::: 
 Les intitulés et l'emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Dans les versions récentes, le bouton Configure visualization permet d'accéder à l'éditeur du panneau. Le bouton Apply peut être remplacé par Back, suivi de Save pour enregistrer le tableau de bord.
@@ -352,8 +351,10 @@ Interprétation :
 | `1` | Apache répond |
 | `0` | Apache ne répond pas |
 
+Pour chaque tableau du dashboard appuyez sur les 3 petits points en haut a droite et séléctionner edit.
+
 Dans les options du panneau, ouvrir **Value mappings** et ajouter :
-(appuyer sur Add a new mapping)
+(appuyer sur Add a new mapping puis value)
 
 - valeur `1` → texte `UP` ;
 - valeur `0` → texte `DOWN`.
