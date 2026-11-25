@@ -56,31 +56,38 @@ Dans VirtualBox, créer une fois l'adaptateur host-only et régler l'hôte sur `
 ### Schéma d'architecture
 
 ```{mermaid}
-flowchart LR
-  H[Machine hôte<br/>192.168.56.1] -->|HTTP :9090| P
-  H -->|HTTP :3000| G
+%%{init: {"flowchart": {"subGraphTitleMargin": {"top": 6, "bottom": 18}, "nodeSpacing": 40, "rankSpacing": 60}}}%%
+flowchart TB
+  H["Machine hôte<br/>192.168.56.1"]
+
   subgraph NET["Host-only 192.168.56.0/24; chaque VM dispose aussi d'une carte NAT"]
-    subgraph VMP[VM prometheus — 192.168.56.10]
-      P[Prometheus :9090]
-      NP[Node Exporter :9100]
-      AM[Alertmanager :9093]
+    subgraph VMG["VM grafana — 192.168.56.11"]
+      G["Grafana :3000"]
     end
-    subgraph VMC[VM cible — 192.168.56.12]
-      NC[Node Exporter :9100]
-      BB[blackbox_exporter :9115]
-      AP[Apache :80]
+    subgraph VMP["VM prometheus — 192.168.56.10"]
+      P["Prometheus :9090"]
+      NP["Node Exporter :9100"]
+      AM["Alertmanager :9093"]
     end
-    subgraph VMG[VM grafana — 192.168.56.11]
-      G[Grafana :3000]
+    subgraph VMC["VM cible — 192.168.56.12"]
+      NC["Node Exporter :9100"]
+      BB["blackbox_exporter :9115"]
+      AP["Apache :80"]
     end
   end
-  P -->|scrape /metrics :9100| NP
-  P -->|scrape /metrics :9100| NC
-  P -->|scrape /probe :9115| BB
-  BB -->|sonde HTTP :80| AP
-  G -->|requêtes PromQL :9090| P
-  P -->|alertes :9093| AM
-  AM -.->|HTTPS 443 via NAT| D[Discord — salon alertes-labo]
+
+  D["Discord<br/>salon alertes-labo"]
+
+  H -->|"HTTP :3000"| G
+  H -->|"HTTP :9090"| P
+  G -->|"requêtes PromQL :9090"| P
+  P -->|"scrape /metrics :9100"| NP
+  P -->|"alertes :9093"| AM
+  P -->|"scrape /metrics :9100"| NC
+  P -->|"scrape /probe :9115"| BB
+  BB -->|"sonde HTTP :80"| AP
+  NC ~~~ BB
+  AM -.->|"HTTPS 443 via NAT"| D
 ```
 
 Les lignes pleines représentent les flux internes au réseau host-only. La ligne pointillée représente l'envoi des notifications vers Discord, qui sort par la carte NAT de la VM `prometheus`. Prometheus fonctionne en mode pull ; Grafana n'interroge pas directement les exporters.
@@ -1046,19 +1053,12 @@ Le résultat doit indiquer que Prometheus est prêt à recevoir des requêtes.
 
 ##### 5. Ouvrir l'interface depuis la machine hôte
 
-Dans le navigateur de la machine hôte, ouvrir :
+Depuis la machine hôte, ouvrir http://192.168.56.10:9090/.
+Dans notre installation, l’accès à cette adresse mène à l’interface
+classique de Prometheus, à l’adresse
+http://192.168.56.10:9090/classic/graph.
 
-```text
-http://192.168.56.10:9090
-```
-
-L'interface web de Prometheus doit apparaître.
-
-::: {.callout-important title="À confirmer sur la VM"}
-Les procédures du groupe se contredisent sur ce point : celle de Prometheus indique que l'interface complète s'affiche sur `http://192.168.56.10:9090`, alors que celle d'Alertmanager indique que le paquet Debian n'y affiche qu'un message d'explication et que l'interface se trouve sous `/classic/` (`/classic/graph`, `/classic/targets`, `/classic/alerts`). Vérifier sur la VM ce qu'affiche réellement la page d'accueil, puis corriger cette étape.
-:::
-
-![Interface web de Prometheus accessible depuis la machine hôte.](images/04_interface_prometheus.png){width=650}
+![Interface classique de Prometheus (`/classic/graph`) accessible depuis la machine hôte.](images/04_interface_prometheus.png){width=650}
 
 ::: {.callout-note}
 Dans le navigateur de la machine hôte, utiliser `192.168.56.10`, et non `localhost`.
@@ -1283,6 +1283,8 @@ Les trois points de collecte configurés doivent être à l'état `UP` :
 
 ![Points de collecte Prometheus et Node Exporter à l'état UP.](images/04_targets_up.png){width=650}
 
+Cette capture a été prise après l’installation de Blackbox Exporter : le job `blackbox_apache` apparaît donc en complément des trois points de collecte attendus à cette étape.
+
 ::: {.callout-note}
 `UP` signifie que la dernière collecte a réussi.
 
@@ -1305,10 +1307,10 @@ Ne pas les saisir dans PuTTY, PowerShell ou un fichier Nano.
 2. Saisir cette adresse dans la barre d'adresse :
 
    ```text
-   http://192.168.56.10:9090
+   http://192.168.56.10:9090/
    ```
 
-3. Ouvrir la page des requêtes, appelée `Graph` ou `Query` selon la version de l'interface.
+3. Dans notre installation, cette adresse mène à l’interface classique de Prometheus, à l’adresse `http://192.168.56.10:9090/classic/graph`, qui est la page des requêtes.
 4. Repérer le grand champ de saisie de l'expression PromQL et le bouton `Execute`.
 5. Sélectionner l'affichage `Console` pour commencer.
 
@@ -2525,7 +2527,12 @@ up{job="node_exporter"}
 ```
 
 ::: {.callout-note}
-Le paquet Debian de Prometheus ne fournit que l’ancienne interface web, sous `/classic/`. La page d’accueil `http://192.168.56.10:9090` affiche seulement un message d’explication. Dans ce document, les requêtes se saisissent sur `/classic/graph` et les alertes se consultent sur `/classic/alerts`.
+Depuis la machine hôte, ouvrir http://192.168.56.10:9090/.
+Dans notre installation, l’accès à cette adresse mène à l’interface
+classique de Prometheus, à l’adresse
+http://192.168.56.10:9090/classic/graph.
+
+Dans ce document, les requêtes se saisissent sur `/classic/graph` et les alertes se consultent sur `/classic/alerts`.
 :::
 
 Deux lignes doivent apparaître, avec la valeur `1` et les étiquettes `machine="prometheus"` et `machine="cible"` définies dans @sec-install-prometheus.
