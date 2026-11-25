@@ -815,8 +815,6 @@ Pour éviter de ressaisir les paramètres à chaque connexion :
 
 Pour réutiliser une connexion, sélectionner son nom dans la liste, cliquer sur `Load`, puis sur `Open`.
 
-![Configuration de la connexion SSH vers Prometheus dans PuTTY.](images/03_putty_configuration.png){width=450}
-
 ##### 3. Ouvrir la connexion et vérifier l'identité du serveur
 
 1. Cliquer sur `Open`.
@@ -876,8 +874,6 @@ La session peut afficher une invite semblable à :
 ```text
 adminlab@prometheus:~$
 ```
-
-![Session SSH ouverte sur Prometheus avec PuTTY.](images/03_putty_connexion_prometheus.png){width=650}
 
 ##### 5. Copier et coller les commandes
 
@@ -1057,6 +1053,10 @@ http://192.168.56.10:9090
 ```
 
 L'interface web de Prometheus doit apparaître.
+
+::: {.callout-important title="À confirmer sur la VM"}
+Les procédures du groupe se contredisent sur ce point : celle de Prometheus indique que l'interface complète s'affiche sur `http://192.168.56.10:9090`, alors que celle d'Alertmanager indique que le paquet Debian n'y affiche qu'un message d'explication et que l'interface se trouve sous `/classic/` (`/classic/graph`, `/classic/targets`, `/classic/alerts`). Vérifier sur la VM ce qu'affiche réellement la page d'accueil, puis corriger cette étape.
+:::
 
 ![Interface web de Prometheus accessible depuis la machine hôte.](images/04_interface_prometheus.png){width=650}
 
@@ -1348,7 +1348,7 @@ Interprétation :
 - `0` : la dernière collecte a échoué ;
 - aucune ligne : la requête ne trouve pas de série correspondante ; vérifier la configuration, le nom du job et la page `/targets`.
 
-![Requête up confirmant la collecte des deux Node Exporter.](images/04_requête_up.png){width=650}
+![Requête up confirmant la collecte des deux Node Exporter.](images/04_requete_up.png){width=650}
 
 ::: {.callout-note}
 Cette requête doit retourner deux résultats, car elle sélectionne uniquement le job `node_exporter`.
@@ -1384,7 +1384,7 @@ La mémoire totale utilisable par Linux peut être légèrement inférieure à l
 Les deux VM n'ont pas forcément la même valeur : dans ce laboratoire, Prometheus dispose de 1536 Mo de RAM et Cible de 1024 Mo.
 :::
 
-![Mémoire totale des deux VM, exprimée en Gio.](images/04_requête_memoire_totale.png){width=650}
+![Mémoire totale des deux VM, exprimée en Gio.](images/04_requete_memoire_totale.png){width=650}
 
 ##### 4. Afficher le pourcentage de mémoire utilisée
 
@@ -1420,7 +1420,7 @@ Pour observer l'évolution :
 3. Choisir une plage récente, par exemple les 15 dernières minutes si cette option est proposée.
 4. Relancer la requête si nécessaire.
 
-![Pourcentage de mémoire utilisée sur les deux VM.](images/04_requête_memoire_utilisee.png){width=650}
+![Pourcentage de mémoire utilisée sur les deux VM.](images/04_requete_memoire_utilisee.png){width=650}
 
 ##### 5. Afficher l'utilisation moyenne du processeur
 
@@ -1449,7 +1449,7 @@ Cette requête :
 
 Par exemple, une valeur de `3.2` représente environ `3,2 %` d'utilisation moyenne du processeur.
 
-![Utilisation moyenne du processeur des deux VM.](images/04_requête_cpu.png){width=650}
+![Utilisation moyenne du processeur des deux VM.](images/04_requete_cpu.png){width=650}
 
 ::: {.callout-note}
 La fonction `rate` nécessite plusieurs échantillons.
@@ -1870,7 +1870,7 @@ probe_success{job="blackbox_apache"}
 
 Cliquer sur `Execute`. Le résultat attendu est une série avec la valeur `1`.
 
-![Requête probe_success avec Apache actif.](images/07_requête_probe_success.png){width=650}
+![Requête probe_success avec Apache actif.](images/07_requete_probe_success.png){width=650}
 
 ##### 2. Arrêter Apache
 
@@ -1882,7 +1882,7 @@ sudo systemctl stop apache2
 
 Attendre une trentaine de secondes, puis relancer la même requête dans Prometheus. La valeur doit passer à `0`.
 
-![Requête probe_success avec Apache arrêté.](images/07_requête_probe_arret.png){width=650}
+![Requête probe_success avec Apache arrêté.](images/07_requete_probe_arret.png){width=650}
 
 ##### 3. Redémarrer Apache
 
@@ -2602,7 +2602,7 @@ prometheus, version 2.53.3+ds1 (branch: debian/sid, revision: 2.53.3+ds1-2)
 ::: {.callout-warning}
 L’intégration Discord avec l’option `webhook_url_file`, utilisée à l’étape 5, nécessite Alertmanager **0.26 ou plus récent**. Debian 13 fournit la version 0.28.1.
 
-Sous Debian 12, la version fournie est plus ancienne : voir la section « Problèmes courants ».
+Sous Debian 12, la version fournie est plus ancienne et ne connaît pas `webhook_url_file`. Dans ce cas, utiliser Debian 13, ou remplacer `webhook_url_file:` par `webhook_url:` (l'URL directement dans `alertmanager.yml`) et protéger ce fichier avec `chown root:prometheus` et `chmod 640`.
 :::
 
 ##### 4. Vérifier l’accès local
@@ -2876,7 +2876,7 @@ Si `amtool` affiche une erreur, la corriger avant de redémarrer Alertmanager :
 
 - erreur d’indentation ou clé inconnue : vérifier que `route` et `receivers` commencent en colonne 0 et que seules des espaces sont utilisées ;
 - erreur de lecture du fichier secret : reprendre les permissions de l’étape 4 ;
-- `field webhook_url_file not found` : la version d’Alertmanager est trop ancienne (voir l’étape 2.3).
+- `field webhook_url_file not found` : la version d’Alertmanager est trop ancienne (voir le point 3 « Relever les versions installées » de l’étape 2 ci-dessus).
 :::
 
 ##### 6. Définir l’adresse externe d’Alertmanager
@@ -3086,7 +3086,7 @@ alerting:
         - targets: ["localhost:9093"]
 ```
 
-Avec les configurations des documents `04` et `05`, le fichier complet devient :
+Avec les configurations de @sec-install-prometheus et @sec-install-blackbox, le fichier complet devient :
 
 ```yaml
 global:
@@ -3801,7 +3801,7 @@ L’URL `https://discord.com/api/webhooks/...` ne doit pas apparaître. C’est 
 
 ![Lecture du webhook refusée au compte nobody.](images/07_test_permissions_webhook.png){width=650 fig-align="center"}
 
-Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessible sans authentification sur le réseau host-only (voir « Problèmes courants »).
+Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessible sans authentification sur le réseau host-only (voir l’avertissement à la fin de @sec-install-alertmanager).
 
 ## Problèmes rencontrés
 
