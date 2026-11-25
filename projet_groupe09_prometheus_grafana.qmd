@@ -1053,10 +1053,10 @@ Le résultat doit indiquer que Prometheus est prêt à recevoir des requêtes.
 
 ##### 5. Ouvrir l'interface depuis la machine hôte
 
-Depuis la machine hôte, ouvrir http://192.168.56.10:9090/.
+Depuis la machine hôte, ouvrir `http://192.168.56.10:9090/`.
 Dans notre installation, l’accès à cette adresse mène à l’interface
 classique de Prometheus, à l’adresse
-http://192.168.56.10:9090/classic/graph.
+`http://192.168.56.10:9090/classic/graph`.
 
 ![Interface classique de Prometheus (`/classic/graph`) accessible depuis la machine hôte.](images/04_interface_prometheus.png){width=650}
 
@@ -1283,7 +1283,7 @@ Les trois points de collecte configurés doivent être à l'état `UP` :
 
 ![Points de collecte Prometheus et Node Exporter à l'état UP.](images/04_targets_up.png){width=650}
 
-Cette capture a été prise après l’installation de Blackbox Exporter : le job `blackbox_apache` apparaît donc en complément des trois points de collecte attendus à cette étape.
+Cette capture a été prise après l’installation de blackbox_exporter : le job `blackbox_apache` apparaît donc en complément des trois points de collecte attendus à cette étape.
 
 ::: {.callout-note}
 `UP` signifie que la dernière collecte a réussi.
@@ -2527,12 +2527,7 @@ up{job="node_exporter"}
 ```
 
 ::: {.callout-note}
-Depuis la machine hôte, ouvrir http://192.168.56.10:9090/.
-Dans notre installation, l’accès à cette adresse mène à l’interface
-classique de Prometheus, à l’adresse
-http://192.168.56.10:9090/classic/graph.
-
-Dans ce document, les requêtes se saisissent sur `/classic/graph` et les alertes se consultent sur `/classic/alerts`.
+L’interface web de Prometheus s’ouvre comme décrit au point 5 de l’étape 2 de @sec-install-prometheus. Dans ce document, les requêtes se saisissent sur `/classic/graph` et les alertes se consultent sur `/classic/alerts`.
 :::
 
 Deux lignes doivent apparaître, avec la valeur `1` et les étiquettes `machine="prometheus"` et `machine="cible"` définies dans @sec-install-prometheus.
