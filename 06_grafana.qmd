@@ -326,7 +326,7 @@ Pour chaque panneau (repéter cela 4 fois en ajustant le titre, la visualisation
 9. Cliquer sur Back en haut a droite pour revenir au tableau de bord, puis sur Save pour enregistrer les modifications.
 Pour ajouter le panneau suivant, cliquer sur le bouton enter edit mode (voir image edit mode) et repéter cela pour chaque panneau.
 
-::: 
+:::
 Les intitulés et l'emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Dans les versions récentes, le bouton Configure visualization permet d'accéder à l'éditeur du panneau. Le bouton Apply peut être remplacé par Back, suivi de Save pour enregistrer le tableau de bord.
 
 Les requêtes ci-dessous utilisent les noms de jobs et l'étiquette machine définis dans les sections 04 et 05.

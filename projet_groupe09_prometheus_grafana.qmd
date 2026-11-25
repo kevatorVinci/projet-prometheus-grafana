@@ -27,7 +27,7 @@ format:
 
 ### Objectif
 
-Le projet met en place une infrastructure de supervision sur trois machines virtuelles Debian sous VirtualBox. Prometheus collecte les métriques système exposées par Node Exporter ; blackbox_exporter vérifie la disponibilité HTTP d'Apache sur la VM cible. Grafana est prévu pour visualiser les données et Alertmanager pour gérer les notifications ; ces deux briques sont en cours de finalisation par le groupe.
+Le projet met en place une infrastructure de supervision sur trois machines virtuelles Debian sous VirtualBox. Prometheus collecte les métriques système exposées par Node Exporter ; blackbox_exporter vérifie la disponibilité HTTP d'Apache sur la VM cible. Grafana affiche ces métriques dans un tableau de bord, et Alertmanager envoie une notification sur Discord lorsqu'une panne est détectée, puis lorsqu'elle est résolue.
 
 ### Contexte et problématique
 
@@ -37,7 +37,7 @@ Le sujet a été accepté selon le formulaire de validation fourni. Les remarque
 
 ### Éléments inédits
 
-L'élément inédit documenté est **blackbox_exporter** : Prometheus lui demande une sonde HTTP, et celui-ci teste Apache puis expose le résultat, notamment `probe_success`. Alertmanager et une notification par **Discord** sont prévus dans la suite du projet.
+L'élément inédit documenté est **blackbox_exporter** : Prometheus lui demande une sonde HTTP, et celui-ci teste Apache puis expose le résultat, notamment `probe_success`. Le projet ajoute aussi la notification par **Discord** via Alertmanager, avec une URL de webhook stockée dans un fichier protégé (`webhook_url_file`) : elle n'apparaît ni dans la configuration ni dans l'API d'Alertmanager.
 
 ## Configuration réseau VirtualBox
 
@@ -78,12 +78,12 @@ flowchart LR
   P -->|scrape /metrics :9100| NC
   P -->|scrape /probe :9115| BB
   BB -->|sonde HTTP :80| AP
-  G -.->|requêtes PromQL :9090| P
-  P -.->|alertes :9093| AM
-  AM -.->|notification| D[Discord — canal de notification]
+  G -->|requêtes PromQL :9090| P
+  P -->|alertes :9093| AM
+  AM -.->|HTTPS 443 via NAT| D[Discord — salon alertes-labo]
 ```
 
-Les lignes pleines représentent les collectes et services documentés en section 5. Les lignes pointillées représentent les flux Grafana et Alertmanager, en cours de finalisation. Prometheus fonctionne en mode pull ; Grafana n'interroge pas directement les exporters.
+Les lignes pleines représentent les flux internes au réseau host-only. La ligne pointillée représente l'envoi des notifications vers Discord, qui sort par la carte NAT de la VM `prometheus`. Prometheus fonctionne en mode pull ; Grafana n'interroge pas directement les exporters.
 
 ### Tableau des composants
 
@@ -1348,7 +1348,7 @@ Interprétation :
 - `0` : la dernière collecte a échoué ;
 - aucune ligne : la requête ne trouve pas de série correspondante ; vérifier la configuration, le nom du job et la page `/targets`.
 
-![Requête up confirmant la collecte des deux Node Exporter.](images/04_requete_up.png){width=650}
+![Requête up confirmant la collecte des deux Node Exporter.](images/04_requête_up.png){width=650}
 
 ::: {.callout-note}
 Cette requête doit retourner deux résultats, car elle sélectionne uniquement le job `node_exporter`.
@@ -1384,7 +1384,7 @@ La mémoire totale utilisable par Linux peut être légèrement inférieure à l
 Les deux VM n'ont pas forcément la même valeur : dans ce laboratoire, Prometheus dispose de 1536 Mo de RAM et Cible de 1024 Mo.
 :::
 
-![Mémoire totale des deux VM, exprimée en Gio.](images/04_requete_memoire_totale.png){width=650}
+![Mémoire totale des deux VM, exprimée en Gio.](images/04_requête_memoire_totale.png){width=650}
 
 ##### 4. Afficher le pourcentage de mémoire utilisée
 
@@ -1420,7 +1420,7 @@ Pour observer l'évolution :
 3. Choisir une plage récente, par exemple les 15 dernières minutes si cette option est proposée.
 4. Relancer la requête si nécessaire.
 
-![Pourcentage de mémoire utilisée sur les deux VM.](images/04_requete_memoire_utilisee.png){width=650}
+![Pourcentage de mémoire utilisée sur les deux VM.](images/04_requête_memoire_utilisee.png){width=650}
 
 ##### 5. Afficher l'utilisation moyenne du processeur
 
@@ -1449,7 +1449,7 @@ Cette requête :
 
 Par exemple, une valeur de `3.2` représente environ `3,2 %` d'utilisation moyenne du processeur.
 
-![Utilisation moyenne du processeur des deux VM.](images/04_requete_cpu.png){width=650}
+![Utilisation moyenne du processeur des deux VM.](images/04_requête_cpu.png){width=650}
 
 ::: {.callout-note}
 La fonction `rate` nécessite plusieurs échantillons.
@@ -1870,7 +1870,7 @@ probe_success{job="blackbox_apache"}
 
 Cliquer sur `Execute`. Le résultat attendu est une série avec la valeur `1`.
 
-![Requête probe_success avec Apache actif.](images/07_requete_probe_success.png){width=650}
+![Requête probe_success avec Apache actif.](images/07_requête_probe_success.png){width=650}
 
 ##### 2. Arrêter Apache
 
@@ -1882,7 +1882,7 @@ sudo systemctl stop apache2
 
 Attendre une trentaine de secondes, puis relancer la même requête dans Prometheus. La valeur doit passer à `0`.
 
-![Requête probe_success avec Apache arrêté.](images/07_requete_probe_arret.png){width=650}
+![Requête probe_success avec Apache arrêté.](images/07_requête_probe_arret.png){width=650}
 
 ##### 3. Redémarrer Apache
 
@@ -1935,9 +1935,1368 @@ Cette configuration est destinée au réseau privé du laboratoire.
 Une installation Debian standard n'active aucun pare-feu : les ports `80` et `9115` sont donc ouverts sur le réseau host-only. Ne pas ajouter de redirection NAT ni exposer ces ports publiquement. Cette section ne configure ni authentification ni chiffrement HTTP pour ces interfaces.
 :::
 
-### Installation de Grafana (sur VM `grafana`)
+### Installation de Grafana et création du tableau de bord (sur VM `grafana`) {#sec-install-grafana}
 
-### Installation d'Alertmanager (sur VM `prometheus`)
+**Pourquoi :** Grafana est l'interface de visualisation du projet. Il ne collecte pas directement les métriques : il interroge Prometheus, qui les a déjà récupérées auprès de Node Exporter et de blackbox_exporter. Le tableau de bord permet de voir d'un coup d'œil l'état des deux machines supervisées, l'utilisation du processeur et de la mémoire, et la disponibilité d'Apache.
+
+#### Architecture utilisée
+
+| VM | Adresse IP host-only | Composants | Ports TCP |
+|---|---|---|---|
+| `prometheus` | `192.168.56.10` | Prometheus | `9090` |
+| `grafana` | `192.168.56.11` | Grafana | `3000` |
+| `cible` | `192.168.56.12` | Node Exporter, Apache, blackbox_exporter | `9100`, `80`, `9115` |
+
+Grafana interroge Prometheus. Prometheus récupère les métriques de Node Exporter et le résultat des sondes blackbox_exporter.
+
+```{mermaid}
+flowchart LR
+  H["Navigateur Windows"] -->|"http://192.168.56.11:3000"| G["Grafana<br/>VM grafana"]
+  G -->|"requêtes PromQL"| P["Prometheus<br/>192.168.56.10:9090"]
+  N["Node Exporter<br/>VM prometheus et VM cible"] -->|"métriques système"| P
+  B["blackbox_exporter<br/>192.168.56.12:9115"] -->|"résultat de la sonde"| P
+  B -->|"vérifie"| A["Apache<br/>192.168.56.12:80"]
+```
+
+#### Prérequis
+
+Avant de commencer :
+
+- la VM `grafana` doit avoir Debian installé ;
+- son nom d'hôte doit être `grafana` ;
+- sa carte NAT doit permettre l'accès à Internet ;
+- sa carte Host-only doit avoir l'adresse `192.168.56.11/24` ;
+- l'utilisateur Debian doit pouvoir utiliser `sudo`.
+
+Pour obtenir un tableau de bord complet, les installations des sections précédentes doivent également être terminées :
+
+- la VM `prometheus` doit avoir Prometheus installé et actif ;
+- Node Exporter doit fonctionner sur `prometheus` et `cible` ;
+- Apache et blackbox_exporter doivent fonctionner sur `cible` ;
+- le job `blackbox_apache` doit être configuré dans Prometheus.
+
+::: {.callout-note}
+Les prérequis concernant Prometheus, Node Exporter, Apache et blackbox_exporter sont nécessaires pour afficher les métriques. Ils ne sont pas nécessaires pour installer Grafana lui-même. Si les installations de @sec-install-prometheus et @sec-install-blackbox ne sont pas encore terminées, effectuer les étapes d'installation de Grafana, puis revenir à la connexion Prometheus et au tableau de bord lorsque les services seront disponibles.
+:::
+
+::: {.callout-tip}
+Les commandes Linux de cette section sont à exécuter dans la console de la VM `grafana`, sauf indication contraire. Les manipulations de configuration du tableau de bord se font dans le navigateur Windows.
+:::
+
+#### Étape 1 : vérifier la VM grafana
+
+Ouvrir une session sur la VM `grafana`.
+
+##### 1. Vérifier le nom de la machine
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+grafana
+```
+
+##### 2. Vérifier les interfaces réseau
+
+```bash
+ip -br a
+```
+
+Résultat attendu (les adresses IPv6 peuvent être différentes) :
+
+```text
+lo       UNKNOWN   127.0.0.1/8
+enp0s3   UP        10.0.2.15/24
+enp0s8   UP        192.168.56.11/24
+```
+
+- `enp0s3` correspond normalement à la carte NAT et permet l'accès à Internet.
+- `enp0s8` correspond normalement à la carte Host-only et permet la communication avec les autres VM.
+
+::: {.callout-warning}
+Si `enp0s8` est `DOWN` ou ne possède pas l'adresse `192.168.56.11/24`, ne pas poursuivre. Vérifier la carte 2 dans VirtualBox et la configuration de `/etc/network/interfaces` réalisée en @sec-creation-vms.
+:::
+
+#### Étape 2 : mettre Debian à jour et installer les outils nécessaires
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
+
+##### 1. Mettre à jour la liste des paquets
+
+```bash
+sudo apt update
+```
+
+##### 2. Installer les outils nécessaires
+
+```bash
+sudo apt install -y curl wget gpg ca-certificates apt-transport-https
+```
+
+Ces outils servent à télécharger la clé du dépôt Grafana, à ajouter le dépôt et à vérifier les réponses HTTP de Grafana et de Prometheus.
+
+::: {.callout-note}
+La commande `curl` est installée ici. Si elle n'est pas disponible avant cette étape, c'est normal : elle n'est pas forcément installée dans Debian de base.
+:::
+
+#### Étape 3 : ajouter le dépôt officiel de Grafana
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
+
+##### 1. Créer le dossier des clés APT
+
+```bash
+sudo mkdir -p /etc/apt/keyrings
+```
+
+##### 2. Télécharger et enregistrer la clé Grafana
+
+```bash
+wget -q -O - https://apt.grafana.com/gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/grafana.gpg > /dev/null
+```
+
+Donner les droits de lecture sur la clé :
+
+```bash
+sudo chmod 644 /etc/apt/keyrings/grafana.gpg
+```
+
+Vérifier que le fichier existe :
+
+```bash
+ls -l /etc/apt/keyrings/grafana.gpg
+```
+
+##### 3. Ajouter le dépôt Grafana
+
+```bash
+echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main" | sudo tee /etc/apt/sources.list.d/grafana.list
+```
+
+##### 4. Actualiser la liste des paquets
+
+```bash
+sudo apt update
+```
+
+La sortie doit mentionner `apt.grafana.com` sans erreur de dépôt ou de signature.
+
+#### Étape 4 : installer et démarrer Grafana
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
+
+##### 1. Installer le paquet Grafana
+
+```bash
+sudo apt install -y grafana
+```
+
+##### 2. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now grafana-server
+```
+
+Cette commande active le démarrage automatique de Grafana et démarre immédiatement le service.
+
+##### 3. Vérifier l'état du service
+
+```bash
+sudo systemctl status grafana-server --no-pager
+```
+
+Le résultat doit contenir :
+
+```text
+Active: active (running)
+```
+
+##### 4. Vérifier que l'API locale répond
+
+Attendre quelques secondes, puis exécuter :
+
+```bash
+curl -fsS http://localhost:3000/api/health
+```
+
+La réponse doit contenir notamment :
+
+```text
+"database":"ok"
+```
+
+##### 5. Vérifier le port d'écoute
+
+```bash
+sudo ss -ltnp | grep 3000
+```
+
+Une ligne `LISTEN` doit apparaître pour le port `3000`.
+
+::: {.callout-warning}
+Si le service n'est pas `active (running)`, consulter les journaux avant de poursuivre :
+
+```bash
+sudo journalctl -u grafana-server -n 50 --no-pager
+```
+:::
+
+#### Étape 5 : ouvrir Grafana dans le navigateur
+
+Cette étape se fait sur le navigateur de la machine hôte (Windows), et non dans le terminal de la VM.
+
+1. Ouvrir un navigateur sur Windows.
+2. Saisir l'adresse suivante :
+
+   ```text
+   http://192.168.56.11:3000
+   ```
+
+3. La page de connexion Grafana doit apparaître.
+4. Utiliser les identifiants initiaux :
+   - utilisateur : `admin` ;
+   - mot de passe : `admin`.
+5. Grafana demande de définir un nouveau mot de passe. En choisir un et le conserver.
+
+::: {.callout-warning}
+Ne pas conserver le mot de passe initial. Ne pas placer le nouveau mot de passe dans le dépôt Git ni dans une capture d'écran.
+:::
+
+#### Étape 6 : vérifier l'accès à Prometheus
+
+Cette étape nécessite que la VM `prometheus` soit démarrée et que Prometheus fonctionne sur le port `9090`.
+
+Depuis la console de la VM `grafana`, exécuter :
+
+```bash
+curl -fsS http://192.168.56.10:9090/-/ready
+```
+
+Résultat attendu :
+
+```text
+Prometheus Server is Ready.
+```
+
+::: {.callout-warning}
+Si `curl` indique `Connection refused`, vérifier que Prometheus est démarré sur la VM `prometheus`. Si la commande expire ou indique que l'hôte est inaccessible, vérifier les adresses IP et le réseau Host-only des deux VM.
+
+Si les installations de @sec-install-prometheus et @sec-install-blackbox ne sont pas terminées, arrêter ici et reprendre cette étape après leur réalisation. Grafana peut déjà être installé et accessible dans le navigateur.
+:::
+
+#### Étape 7 : connecter Grafana à Prometheus
+
+Cette étape se fait dans l'interface web de Grafana, depuis Windows.
+
+1. Dans le menu de gauche, ouvrir **Connections**.
+2. Cliquer sur **Data sources**.
+3. Cliquer sur **Add data source**.
+4. Choisir **Prometheus**.
+5. Dans le champ **Prometheus server URL**, saisir :
+
+   ```text
+   http://192.168.56.10:9090
+   ```
+
+6. Descendre en bas de la page.
+7. Cliquer sur **Save & test**.
+
+Le résultat attendu est un message confirmant que la source de données fonctionne.
+
+::: {.callout-note}
+Utiliser `192.168.56.10` et non `localhost`. Depuis la VM `grafana`, `localhost` désigne la VM Grafana elle-même, pas la VM Prometheus.
+:::
+
+#### Étape 8 : créer le tableau de bord
+
+Nous allons créer un tableau de bord nommé `Supervision du laboratoire` avec quatre panneaux :
+
+1. disponibilité d'Apache ;
+2. état des machines supervisées ;
+3. utilisation du processeur ;
+4. utilisation de la mémoire.
+
+##### 1. Créer un nouveau tableau de bord
+
+Dans Grafana (toujours sur la page Windows) :
+
+1. Ouvrir **Dashboards** dans le menu de gauche.
+2. Cliquer sur **New**, puis **New dashboard**.
+3. Cliquer sur **Add new element (si le tableau de droite n'est pas encore ouvert)**. (voir image add new element)
+4. Appuyer sur la croix bleue de la section Panel **Add new panel button**. (voir image add panel button)
+5. Sélectionner **Configure visualization**. (voir image configure_visualization)
+6. Sélectionner la source de données **Prometheus**. (voir image data source prometheus)
+
+Un écran de création de panneau apparaît.
+
+##### 2. Ajouter une requête dans un panneau
+
+Pour chaque panneau (répéter cela 4 fois en ajustant le titre, la visualisation et la requête selon les panneaux de la section 3 ci dessous):
+
+1. Repérer la zone Queries, située sous le graphique. (voir image zone query)
+2. Vérifier que la source de données Prometheus est sélectionnée. Elle apparaît à côté de Data source.
+3. Sélectionner le mode Code (à côté de Builder). (voir image selection code)
+4. Cliquer dans le champ Enter a PromQL query....
+5. Copier la requête correspondant au panneau (voir section 3 en dessous, chaque panneau possède une requête)
+6. Cliquer sur Run queries pour exécuter la requête.
+7. Dans All visualizations (en haut à droite), choisir le type de visualisation indiqué pour le panneau (Stat ou Time series).
+8. Configurer le titre du panneau dans title (voir le titre de chaque panneau section 3) . (voir image title_panneau)
+9. Cliquer sur Back en haut à droite pour revenir au tableau de bord, puis sur Save pour enregistrer les modifications.
+
+Pour ajouter le panneau suivant, cliquer sur le bouton enter edit mode (voir image edit mode) et répéter cela pour chaque panneau.
+
+::: {.callout-note}
+Les intitulés et l'emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Dans les versions récentes, le bouton Configure visualization permet d'accéder à l'éditeur du panneau. Le bouton Apply peut être remplacé par Back, suivi de Save pour enregistrer le tableau de bord.
+
+Les requêtes ci-dessous utilisent les noms de jobs et l'étiquette machine définis en @sec-install-prometheus et @sec-install-blackbox.
+:::
+
+##### 3. Panneau 1 — Disponibilité Apache
+
+Ce panneau indique si Apache répond à la sonde HTTP.
+
+- **Titre :** `Disponibilité Apache`
+- **Visualisation :** `Stat` (appuyer sur all visualization ou change en haut à droite et selectionner stat)
+- **Requête :**
+
+```promql
+probe_success{job="blackbox_apache"}
+```
+
+Interprétation :
+
+| Valeur | Signification |
+|---:|---|
+| `1` | Apache répond |
+| `0` | Apache ne répond pas |
+
+Pour chaque tableau du dashboard appuyez sur les 3 petits points en haut à droite et sélectionner edit.
+
+Dans les options du panneau, ouvrir **Value mappings** et ajouter :
+(appuyer sur Add a new mapping puis value)
+
+- valeur `1` → texte `UP` ;
+- valeur `0` → texte `DOWN`.
+
+Cliquer sur **UPDATE**.
+
+##### 4. Panneau 2 — État des machines
+
+Ce panneau indique si Prometheus arrive à collecter les métriques des machines.
+
+- **Titre :** `État des machines`
+- **Visualisation :** `Stat`
+- **Requête :**
+
+```promql
+up{job="node_exporter"}
+```
+
+Les deux machines attendues sont `prometheus` et `cible`.
+
+Dans les options du panneau :
+
+1. Dans **Value options**, choisir l'affichage de toutes les séries si cette option est proposée.
+2. Dans **Standard options**, choisir **Value** comme unité.
+3. Dans **Value mappings**, ajouter `1` → `UP` et `0` → `DOWN`.
+
+Cliquer sur **Apply**.
+
+::: {.callout-note}
+La VM `grafana` n'apparaît pas dans ce panneau : @sec-install-prometheus installe Node Exporter uniquement sur les VM `prometheus` et `cible`.
+:::
+
+##### 5. Panneau 3 — Utilisation du processeur
+
+Ce panneau affiche le pourcentage d'utilisation du processeur.
+
+- **Titre :** `Utilisation du processeur`
+- **Visualisation :** `Time series`
+- **Requête :**
+
+```promql
+100 * (
+  1 -
+  avg by (machine) (
+    rate(node_cpu_seconds_total{job="node_exporter",mode="idle"}[5m])
+  )
+)
+```
+
+Dans les options du panneau :
+
+1. Dans **Standard options**, choisir l'unité **Percent (0-100)**.
+2. Vérifier que les séries `prometheus` et `cible` sont affichées.
+3. Cliquer sur **Apply**.
+
+##### 6. Panneau 4 — Utilisation de la mémoire
+
+Ce panneau affiche le pourcentage de mémoire utilisée sur chaque machine.
+
+- **Titre :** `Utilisation de la mémoire`
+- **Visualisation :** `Time series`
+- **Requête :**
+
+```promql
+100 * (
+  1 -
+  node_memory_MemAvailable_bytes{job="node_exporter"}
+  /
+  node_memory_MemTotal_bytes{job="node_exporter"}
+)
+```
+
+Dans les options du panneau :
+
+1. Dans **Standard options**, choisir l'unité **Percent (0-100)**.
+2. Vérifier que les séries `prometheus` et `cible` sont affichées.
+3. Cliquer sur **Apply**.
+
+##### 7. Enregistrer le tableau de bord
+
+Une fois les quatre panneaux ajoutés :
+
+1. Cliquer sur **Save dashboard**.
+2. Saisir le nom :
+
+   ```text
+   Supervision du laboratoire
+   ```
+
+3. Cliquer sur **Save** pour confirmer.
+
+Le tableau de bord doit maintenant afficher les quatre panneaux.
+
+Le test du panneau `Disponibilité Apache` (arrêt puis redémarrage d'Apache) est décrit en @sec-test-grafana.
+
+#### Étape 9 : créer un snapshot VirtualBox
+
+Après avoir terminé les tests et vérifié qu'Apache fonctionne de nouveau :
+
+1. Sur la VM `grafana`, éteindre proprement Debian :
+
+   ```bash
+   sudo shutdown -h now
+   ```
+
+2. Dans VirtualBox, sélectionner la VM `grafana`.
+3. Ouvrir la vue **Snapshots** ou **Instantanés**.
+4. Cliquer sur **Prendre** ou **Take**.
+5. Nommer le snapshot :
+
+   ```text
+   06-grafana
+   ```
+
+6. Redémarrer la VM `grafana`.
+
+### Installation d'Alertmanager et configuration des notifications Discord (sur VM `prometheus`) {#sec-install-alertmanager}
+
+**Pourquoi :** le tableau de bord Grafana montre un problème seulement si quelqu'un le regarde ; Alertmanager prévient de lui-même. **Prometheus** évalue des règles qui décrivent les incidents à détecter, **Alertmanager** reçoit les alertes déclenchées, les regroupe et envoie les notifications, et **Discord** affiche les messages de panne et de rétablissement dans un salon.
+
+::: {.callout-note title="Procédure validée dans nos VMs"}
+Cette procédure a été suivie et testée le 1er novembre 2026 sur Debian 13 (trixie), avec Prometheus 2.53.3 et Alertmanager 0.28.1 installés depuis les paquets Debian. Les résultats affichés dans ce document sont ceux obtenus sur nos VMs.
+
+Le canal de notification utilisé est **Discord**, par un webhook.
+:::
+
+Deux incidents sont surveillés, conformément à l’objectif fixé dans l’architecture du projet :
+
+| Incident | Métrique utilisée | Fournie par |
+|---|---|---|
+| La VM `cible` n’est plus collectée | `up{job="node_exporter"}` | Node Exporter (@sec-install-prometheus) |
+| Apache ne répond plus | `probe_success{job="blackbox_apache"}` | blackbox_exporter (@sec-install-blackbox) |
+
+Chaque incident est testé en arrêtant le service concerné sur la VM `cible`, en vérifiant la réception d’une alerte dans Discord, puis en le redémarrant pour recevoir le message de rétablissement (voir @sec-test-am-node et @sec-test-am-apache).
+
+##### Architecture utilisée
+
+| VM | Adresse IP host-only | Service | Port TCP | Rôle dans cette section |
+|---|---|---|---|---|
+| `prometheus` | `192.168.56.10` | Prometheus | `9090` | Évaluer les règles et envoyer les alertes |
+| `prometheus` | `192.168.56.10` | Alertmanager | `9093` | Recevoir les alertes et notifier Discord (consulté avec `amtool`) |
+| `cible` | `192.168.56.12` | Node Exporter | `9100` | Service arrêté puis redémarré pour le premier test |
+| `cible` | `192.168.56.12` | Apache | `80` | Service arrêté puis redémarré pour le second test |
+| `cible` | `192.168.56.12` | blackbox_exporter | `9115` | Sonde HTTP d’Apache, interrogée par Prometheus |
+
+```{mermaid}
+flowchart LR
+    NE["Node Exporter<br/>cible :9100"] -->|collecte| P["Prometheus<br/>:9090"]
+    BB["blackbox_exporter<br/>cible :9115"] -->|résultat de sonde| P
+    P -->|alerte déclenchée| AM["Alertmanager<br/>:9093"]
+    AM -->|HTTPS 443 via NAT| D["Salon Discord"]
+```
+
+Alertmanager est installé **sur la même VM que Prometheus** : aucune VM supplémentaire n’est nécessaire. Prometheus contacte Alertmanager par `localhost:9093`.
+
+L’envoi vers Discord passe par l’accès Internet de la VM `prometheus`, c’est-à-dire par sa carte NAT.
+
+#### Prérequis
+
+Avant de commencer :
+
+- les étapes de @sec-creation-vms, @sec-install-prometheus et @sec-install-blackbox doivent être terminées ;
+- les VM `prometheus` et `cible` doivent être démarrées et communiquer sur le réseau host-only ;
+- Prometheus doit collecter les deux Node Exporter (métrique `up` à `1`) ;
+- Apache et blackbox_exporter doivent fonctionner sur la VM `cible`, et le job `blackbox_apache` doit être `UP` dans Prometheus (`probe_success` à `1`) ;
+- la VM `prometheus` doit avoir accès à Internet par NAT ;
+- l’utilisateur standard doit pouvoir exécuter des commandes avec `sudo` ;
+- un compte Discord doit être disponible, avec un serveur où il peut gérer les webhooks (l’étape 3 explique comment en créer un) ;
+- les snapshots `02-prometheus-node-exporter`, `03-apache` et `04-blackbox` doivent exister pour pouvoir revenir en arrière.
+
+::: {.callout-warning}
+Ne pas poursuivre si un point de collecte apparaît `DOWN` dans Prometheus, ou si `probe_success` vaut `0`.
+
+Un problème de collecte existant fausserait les tests d’alerte : le corriger d’abord avec @sec-install-prometheus ou @sec-install-blackbox.
+:::
+
+##### Organisation des connexions
+
+Ouvrir deux sessions SSH (par exemple avec PuTTY ou `ssh` dans PowerShell) :
+
+- une vers `192.168.56.10`, pour la VM `prometheus` ;
+- une vers `192.168.56.12`, pour la VM `cible`.
+
+Garder aussi un navigateur ouvert sur la machine hôte, ainsi que Discord.
+
+::: {.callout-tip}
+Avant chaque installation ou modification de fichier, vérifier la machine avec `hostname`.
+
+Les commandes `bash` se lancent dans le terminal de la VM indiquée. Les expressions `promql` se saisissent dans la page de requêtes de Prometheus. Les chemins `/etc/prometheus/...` désignent des fichiers **dans les VMs**, pas dans le dépôt.
+:::
+
+#### Étape 1 : vérifier l’état initial
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+L’objectif est de s’assurer que la collecte fonctionne **avant** d’ajouter les notifications, pour ne pas confondre un problème existant avec un problème lié à Alertmanager.
+
+##### 1. Vérifier la machine
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+prometheus
+```
+
+##### 2. Vérifier que Prometheus est prêt
+
+```bash
+curl -fsS http://localhost:9090/-/ready
+```
+
+Résultat attendu :
+
+```text
+Prometheus Server is Ready.
+```
+
+##### 3. Vérifier l’accès au Node Exporter de la VM cible
+
+```bash
+curl -fsS -o /dev/null http://192.168.56.12:9100/metrics && echo OK
+```
+
+Résultat attendu :
+
+```text
+OK
+```
+
+##### 4. Vérifier la collecte dans l’interface
+
+Dans le navigateur de la machine hôte, ouvrir la page des requêtes de Prometheus :
+
+```text
+http://192.168.56.10:9090/classic/graph
+```
+
+Puis exécuter :
+
+```promql
+up{job="node_exporter"}
+```
+
+::: {.callout-note}
+Le paquet Debian de Prometheus ne fournit que l’ancienne interface web, sous `/classic/`. La page d’accueil `http://192.168.56.10:9090` affiche seulement un message d’explication. Dans ce document, les requêtes se saisissent sur `/classic/graph` et les alertes se consultent sur `/classic/alerts`.
+:::
+
+Deux lignes doivent apparaître, avec la valeur `1` et les étiquettes `machine="prometheus"` et `machine="cible"` définies dans @sec-install-prometheus.
+
+##### 5. Vérifier la sonde Apache
+
+Toujours dans Prometheus, exécuter :
+
+```promql
+probe_success{job="blackbox_apache"}
+```
+
+Une ligne doit apparaître, avec la valeur `1` et l’étiquette `instance="http://localhost"` définie dans @sec-install-blackbox.
+
+#### Étape 2 : installer Alertmanager
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+##### 1. Installer les paquets
+
+Vérifier la machine :
+
+```bash
+hostname
+```
+
+Mettre à jour la liste des paquets et installer Alertmanager :
+
+```bash
+sudo apt update
+sudo apt install -y prometheus-alertmanager curl ca-certificates
+```
+
+::: {.callout-note}
+Avec les paquets Debian, le programme et le service s’appellent `prometheus-alertmanager`.
+
+Les procédures d’installation manuelle trouvées sur Internet utilisent souvent le nom `alertmanager` : la commande `systemctl status alertmanager` échouera ici avec `Unit alertmanager.service not found`.
+:::
+
+##### 2. Activer et démarrer le service
+
+```bash
+sudo systemctl enable --now prometheus-alertmanager
+```
+
+Vérifier son état :
+
+```bash
+sudo systemctl status prometheus-alertmanager --no-pager
+```
+
+Le résultat doit notamment contenir :
+
+```text
+Active: active (running)
+```
+
+![Service Alertmanager démarré sur la VM prometheus.](images/07_service_alertmanager.png){width=650 fig-align="center"}
+
+##### 3. Relever les versions installées
+
+```bash
+prometheus-alertmanager --version
+prometheus --version
+```
+
+Résultat obtenu sur nos VMs :
+
+```text
+alertmanager, version 0.28.1+ds (branch: debian/sid, revision: 0.28.1+ds-1)
+prometheus, version 2.53.3+ds1 (branch: debian/sid, revision: 2.53.3+ds1-2)
+```
+
+::: {.callout-warning}
+L’intégration Discord avec l’option `webhook_url_file`, utilisée à l’étape 5, nécessite Alertmanager **0.26 ou plus récent**. Debian 13 fournit la version 0.28.1.
+
+Sous Debian 12, la version fournie est plus ancienne : voir la section « Problèmes courants ».
+:::
+
+##### 4. Vérifier l’accès local
+
+```bash
+sleep 3
+curl -fsS http://localhost:9093/-/ready
+```
+
+Le `sleep 3` laisse au service le temps d’ouvrir son port s’il vient d’être démarré.
+
+Résultat attendu :
+
+```text
+OK
+```
+
+##### 5. Consulter les alertes avec amtool
+
+Le paquet Debian d’Alertmanager ne fournit **pas d’interface web** : la page `http://192.168.56.10:9093` affiche seulement un message d’explication. Les alertes reçues se consultent avec l’outil en ligne de commande `amtool`, installé avec le paquet :
+
+```bash
+amtool alert query --alertmanager.url=http://localhost:9093
+```
+
+Résultat attendu à ce stade : seule la ligne d’en-tête (`Alertname`, `Starts At`, `Summary`, `State`) s’affiche, car aucune alerte n’a encore été reçue.
+
+::: {.callout-warning title="En cas de problème"}
+Si le service n’est pas `active (running)`, ou si `amtool` affiche une erreur de connexion, consulter les journaux :
+
+```bash
+sudo journalctl -u prometheus-alertmanager -n 50 --no-pager
+```
+
+Vérifier aussi que le service écoute sur le port `9093` :
+
+```bash
+sudo ss -ltnp | grep ':9093'
+```
+
+Le résultat doit afficher `*:9093`.
+:::
+
+##### 6. Identifier le compte du service
+
+Le service doit pouvoir lire le fichier secret créé à l’étape 4. Relever le compte sous lequel il fonctionne :
+
+```bash
+systemctl show prometheus-alertmanager --property=User
+```
+
+Résultat attendu :
+
+```text
+User=prometheus
+```
+
+La suite du document suppose que ce compte est `prometheus`. Si un autre nom apparaît, l’utiliser à la place dans les commandes `chown` et `sudo -u` des étapes suivantes.
+
+#### Étape 3 : créer le webhook Discord
+
+Cette étape se fait dans Discord, sur la machine hôte.
+
+Un webhook Discord est une adresse HTTPS secrète : tout message envoyé à cette adresse est publié dans un salon précis. Alertmanager l’utilise pour poster les alertes, sans compte ni bot Discord.
+
+##### 1. Préparer un serveur et un salon
+
+Il faut la permission **Gérer les webhooks** sur le serveur. Le plus simple est d’utiliser un serveur personnel :
+
+1. Dans la colonne des serveurs, cliquer sur **+**.
+2. Choisir **Créer le mien**, puis **Pour moi et mes amis**, et donner un nom au serveur.
+3. Créer un salon textuel dédié, par exemple `alertes-labo`, pour ne pas mélanger les alertes avec d’autres messages.
+
+##### 2. Créer le webhook
+
+1. Survoler le salon `#alertes-labo` et cliquer sur la roue dentée (**Modifier le salon**).
+2. Ouvrir **Intégrations**, puis **Webhooks**.
+3. Cliquer sur **Nouveau webhook**.
+4. Renommer le webhook, par exemple `Alert Manager`, et vérifier que le salon sélectionné est `#alertes-labo`.
+5. Cliquer sur **Enregistrer les modifications**.
+
+Les intitulés peuvent légèrement varier selon la version de Discord.
+
+##### 3. Copier l’URL du webhook
+
+Dans la fiche du webhook, cliquer sur **Copier l’URL du webhook**. Elle a la forme suivante :
+
+```text
+https://discord.com/api/webhooks/<identifiant>/<jeton>
+```
+
+Conserver cette URL dans le presse-papiers pour l’étape suivante. Ne pas l’enregistrer dans un fichier du dépôt.
+
+::: {.callout-warning}
+L’URL contient le jeton d’accès : quiconque la connaît peut écrire dans le salon.
+
+Ne pas la publier dans le dépôt, le rapport, une capture ou une messagerie. En cas de fuite, supprimer le webhook dans Discord et en créer un nouveau.
+:::
+
+##### 4. Tester le webhook depuis la machine hôte (facultatif)
+
+Ce test vérifie le webhook indépendamment d’Alertmanager. Dans PowerShell sur la machine hôte, remplacer `URL_DU_WEBHOOK` par l’URL copiée :
+
+```powershell
+Invoke-RestMethod -Method Post -Uri "URL_DU_WEBHOOK" -ContentType "application/json" -Body '{"content":"Test webhook labo"}'
+```
+
+Résultat attendu : le message « Test webhook labo » apparaît dans le salon. Une erreur `401` ou `404` indique une URL incomplète ou un webhook supprimé.
+
+#### Étape 4 : enregistrer le webhook dans la VM
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+L’URL est enregistrée dans un fichier séparé, lisible uniquement par `root` et par le compte du service. Elle n’apparaîtra donc jamais dans `alertmanager.yml`, ni dans l’API d’Alertmanager.
+
+##### 1. Créer le fichier avec des permissions limitées
+
+Vérifier la machine :
+
+```bash
+hostname
+```
+
+Créer le fichier vide et fixer ses permissions **avant** d’y écrire le secret :
+
+```bash
+sudo touch /etc/prometheus/discord_webhook
+sudo chown root:prometheus /etc/prometheus/discord_webhook
+sudo chmod 640 /etc/prometheus/discord_webhook
+```
+
+| Commande | Effet |
+|---|---|
+| `chown root:prometheus` | Le fichier appartient à `root`, et au groupe `prometheus` du service |
+| `chmod 640` | Lecture et écriture pour `root`, lecture seule pour le groupe, aucun droit pour les autres |
+
+##### 2. Coller l’URL
+
+```bash
+sudo nano /etc/prometheus/discord_webhook
+```
+
+Coller **uniquement l’URL du webhook**, sur une seule ligne, sans guillemets ni espace. Dans un terminal SSH sous Windows, le collage se fait par clic droit ou `Ctrl + Maj + V`.
+
+##### 3. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O`.
+2. Appuyer sur `Entrée` pour confirmer le nom du fichier.
+3. Appuyer sur `Ctrl + X`.
+
+##### 4. Vérifier les permissions sans afficher le secret
+
+```bash
+sudo stat -c '%a %U:%G %n' /etc/prometheus/discord_webhook
+```
+
+Résultat attendu :
+
+```text
+640 root:prometheus /etc/prometheus/discord_webhook
+```
+
+Vérifier ensuite que le compte du service peut lire le fichier :
+
+```bash
+sudo -u prometheus test -r /etc/prometheus/discord_webhook && echo "lecture autorisée"
+```
+
+Résultat attendu :
+
+```text
+lecture autorisée
+```
+
+::: {.callout-warning}
+Ne pas utiliser `cat` sur ce fichier pendant une capture d’écran ou un partage d’écran.
+:::
+
+#### Étape 5 : configurer Alertmanager
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+##### 1. Sauvegarder la configuration initiale
+
+Avant la première modification :
+
+```bash
+sudo cp -an /etc/prometheus/alertmanager.yml /etc/prometheus/alertmanager.yml.avant-discord
+```
+
+L’option `-n` évite d’écraser une sauvegarde déjà présente si la commande est relancée.
+
+##### 2. Ouvrir le fichier
+
+```bash
+sudo nano /etc/prometheus/alertmanager.yml
+```
+
+##### 3. Définir la configuration du laboratoire
+
+Pour ce laboratoire neuf, supprimer le contenu fourni par Debian et le remplacer par :
+
+```yaml
+route:
+  receiver: discord
+  group_by: ['alertname', 'instance']
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+
+receivers:
+  - name: discord
+    discord_configs:
+      - webhook_url_file: /etc/prometheus/discord_webhook
+        send_resolved: true
+```
+
+::: {.callout-tip}
+Dans Nano, pour vider rapidement le fichier : placer le curseur sur la première ligne, puis appuyer plusieurs fois sur `Ctrl + K` jusqu’à ce que le fichier soit vide.
+:::
+
+Rôle de chaque élément :
+
+| Élément | Rôle |
+|---|---|
+| `route` | Règle de routage appliquée à toutes les alertes reçues |
+| `receiver: discord` | Les alertes sont envoyées au récepteur nommé `discord` |
+| `group_by` | Regroupe dans un même message les alertes ayant le même nom et la même instance |
+| `group_wait: 10s` | Attente avant d’envoyer le premier message d’un nouveau groupe, pour regrouper les alertes simultanées |
+| `group_interval: 1m` | Délai minimal avant de notifier un changement dans un groupe déjà notifié, par exemple un rétablissement |
+| `repeat_interval: 4h` | Délai avant de rappeler une alerte toujours active |
+| `webhook_url_file` | Fichier contenant l’URL du webhook, créé à l’étape 4 |
+| `send_resolved: true` | Envoie aussi un message lorsque l’incident est terminé |
+
+::: {.callout-warning}
+Le YAML utilise des espaces pour l’indentation, pas des tabulations. `route` et `receivers` commencent en colonne 0.
+:::
+
+##### 4. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O`.
+2. Appuyer sur `Entrée` pour confirmer le nom du fichier.
+3. Appuyer sur `Ctrl + X`.
+
+##### 5. Vérifier la syntaxe
+
+La vérification est lancée sous le compte du service, pour tester aussi la lecture du fichier secret :
+
+```bash
+sudo -u prometheus amtool check-config /etc/prometheus/alertmanager.yml
+```
+
+Résultat obtenu sur nos VMs :
+
+```text
+Checking '/etc/prometheus/alertmanager.yml'  SUCCESS
+Found:
+ - global config
+ - route
+ - 0 inhibit rules
+ - 1 receivers
+ - 0 templates
+```
+
+![Validation de la configuration Alertmanager avec amtool.](images/07_validation_alertmanager.png){width=650 fig-align="center"}
+
+Cette validation ne prouve pas que Discord accepte le webhook : seul le test de panne (@sec-test-am-node) vérifie la livraison réelle.
+
+::: {.callout-warning title="En cas de problème"}
+Si `amtool` affiche une erreur, la corriger avant de redémarrer Alertmanager :
+
+- erreur d’indentation ou clé inconnue : vérifier que `route` et `receivers` commencent en colonne 0 et que seules des espaces sont utilisées ;
+- erreur de lecture du fichier secret : reprendre les permissions de l’étape 4 ;
+- `field webhook_url_file not found` : la version d’Alertmanager est trop ancienne (voir l’étape 2.3).
+:::
+
+##### 6. Définir l’adresse externe d’Alertmanager
+
+Les notifications contiennent des liens vers Alertmanager et Prometheus. Par défaut, ces liens utilisent le **nom d’hôte de la VM** (`http://prometheus:...`), que la machine hôte ne sait pas résoudre : ils ne s’ouvrent pas. Il faut donc indiquer l’adresse sous laquelle on consulte le service.
+
+Sur Debian, les options de démarrage se trouvent dans la variable `ARGS` d’un fichier de `/etc/default/`. Sauvegarder puis ouvrir celui d’Alertmanager :
+
+```bash
+sudo cp -an /etc/default/prometheus-alertmanager /etc/default/prometheus-alertmanager.avant-alertmanager
+sudo nano /etc/default/prometheus-alertmanager
+```
+
+Repérer la ligne qui commence par `ARGS=`. Sur une installation neuve, elle vaut `ARGS=""`. La remplacer par :
+
+```bash
+ARGS="--web.external-url=http://192.168.56.10:9093"
+```
+
+Si `ARGS` contenait déjà des options, les conserver en ajoutant la nouvelle option à l’intérieur des guillemets, séparée par un espace.
+
+Enregistrer et quitter Nano (`Ctrl + O`, `Entrée`, `Ctrl + X`).
+
+##### 7. Appliquer la configuration
+
+```bash
+sudo systemctl restart prometheus-alertmanager
+sudo systemctl status prometheus-alertmanager --no-pager
+```
+
+Le service doit être `active (running)`, et la ligne `CGroup` doit montrer l’option ajoutée :
+
+```text
+└─1351 /usr/bin/prometheus-alertmanager --web.external-url=http://192.168.56.10:9093
+```
+
+Attendre quelques secondes, le temps que le service ouvre son port, puis vérifier :
+
+```bash
+sleep 3
+curl -fsS http://localhost:9093/-/ready
+```
+
+Résultat attendu :
+
+```text
+OK
+```
+
+::: {.callout-note}
+`active (running)` signifie que le processus est lancé, pas qu’il est déjà prêt. Un `curl` exécuté dans la même seconde que le redémarrage échoue avec `Failed to connect to localhost port 9093` : il suffit de patienter et de relancer la commande.
+:::
+
+#### Étape 6 : créer les règles d’alerte
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+Les règles demandent à Prometheus de déclencher une alerte lorsqu’une condition reste vraie pendant une minute. Trois règles sont créées :
+
+| Alerte | Se déclenche quand | Gravité |
+|---|---|---|
+| `NodeExporterCibleDown` | Prometheus n’arrive plus à collecter le Node Exporter de `cible` | `warning` |
+| `ApacheDown` | La sonde HTTP vers Apache échoue (`probe_success` à `0`) | `critical` |
+| `CollecteSondeHTTPIndisponible` | Prometheus n’arrive plus à interroger blackbox_exporter | `warning` |
+
+##### 1. Vérifier les requêtes utilisées par les règles
+
+Dans le navigateur de la machine hôte, exécuter séparément dans Prometheus :
+
+```promql
+up{job="node_exporter", machine="cible"}
+```
+
+```promql
+probe_success{job="blackbox_apache"}
+```
+
+```promql
+up{job="blackbox_apache"}
+```
+
+Chaque requête doit retourner **une seule ligne**, avec la valeur `1`. Si une requête ne retourne rien, vérifier le nom du job et les étiquettes dans @sec-install-prometheus et @sec-install-blackbox avant de continuer : une règle écrite sur une requête vide ne se déclenchera jamais.
+
+| Métrique | Ce qu’elle mesure |
+|---|---|
+| `up{job="node_exporter"}` | Prometheus arrive à collecter Node Exporter |
+| `up{job="blackbox_apache"}` | Prometheus arrive à interroger blackbox_exporter |
+| `probe_success` | blackbox_exporter obtient une réponse HTTP correcte d’Apache |
+
+La collecte de la sonde peut réussir (`up` à `1`) alors que le test HTTP échoue (`probe_success` à `0`) : c’est le cas lorsqu’Apache seul est arrêté. D’où deux règles distinctes.
+
+##### 2. Créer le fichier de règles
+
+Vérifier la machine :
+
+```bash
+hostname
+```
+
+Créer le fichier :
+
+```bash
+sudo nano /etc/prometheus/alerts.yml
+```
+
+##### 3. Écrire les règles
+
+Saisir le contenu suivant :
+
+```yaml
+groups:
+  - name: infrastructure
+    rules:
+      - alert: NodeExporterCibleDown
+        expr: up{job="node_exporter", machine="cible"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Collecte Node Exporter impossible sur la VM cible"
+          description: "Prometheus ne collecte plus {{ $labels.instance }} depuis au moins une minute. Vérifier le service, la VM et le réseau."
+
+      - alert: ApacheDown
+        expr: probe_success{job="blackbox_apache"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Échec de la sonde HTTP Apache"
+          description: "La sonde HTTP vers {{ $labels.instance }} échoue depuis au moins une minute."
+
+      - alert: CollecteSondeHTTPIndisponible
+        expr: up{job="blackbox_apache"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Résultat de sonde HTTP inaccessible"
+          description: "Prometheus ne peut plus collecter la sonde de {{ $labels.instance }}. Vérifier blackbox_exporter, la VM et le réseau."
+```
+
+Rôle de chaque élément :
+
+| Élément | Rôle |
+|---|---|
+| `groups` / `name` | Regroupement logique des règles, ici `infrastructure` |
+| `alert` | Nom de l’alerte, affiché dans Prometheus, Alertmanager et Discord |
+| `expr` | Condition de déclenchement, écrite en PromQL |
+| `for: 1m` | La condition doit rester vraie pendant une minute avant le déclenchement, pour ignorer une coupure très brève |
+| `labels` | Étiquette ajoutée à l’alerte, ici sa gravité |
+| `annotations` | Textes affichés dans la notification ; `{{ $labels.instance }}` est remplacé par l’adresse concernée |
+
+Une collecte impossible peut venir d’un service arrêté, d’une VM éteinte ou d’un problème réseau. Les noms et descriptions des alertes restent donc prudents et ne concluent pas automatiquement que la VM est arrêtée.
+
+::: {.callout-warning}
+Les trois règles doivent être alignées : chaque `- alert:` commence par six espaces. Une règle mal indentée fait échouer la vérification suivante.
+:::
+
+##### 4. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O`.
+2. Appuyer sur `Entrée` pour confirmer le nom du fichier.
+3. Appuyer sur `Ctrl + X`.
+
+##### 5. Vérifier la syntaxe
+
+```bash
+sudo promtool check rules /etc/prometheus/alerts.yml
+```
+
+Résultat attendu :
+
+```text
+Checking /etc/prometheus/alerts.yml
+  SUCCESS: 3 rules found
+```
+
+Les règles sont valides, mais Prometheus ne les charge pas encore : c’est l’objet de l’étape suivante.
+
+#### Étape 7 : relier Prometheus à Alertmanager
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+##### 1. Sauvegarder la configuration actuelle
+
+```bash
+sudo cp -an /etc/prometheus/prometheus.yml /etc/prometheus/prometheus.yml.avant-alertmanager
+```
+
+##### 2. Ouvrir le fichier
+
+```bash
+sudo nano /etc/prometheus/prometheus.yml
+```
+
+##### 3. Ajouter le fichier de règles et la destination des alertes
+
+Aller à la fin du fichier et ajouter les deux sections suivantes, **sans indentation**, au même niveau que `global` et `scrape_configs` :
+
+```yaml
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["localhost:9093"]
+```
+
+Avec les configurations des documents `04` et `05`, le fichier complet devient :
+
+```yaml
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  - job_name: "node_exporter"
+    static_configs:
+      - targets: ["192.168.56.10:9100"]
+        labels:
+          machine: "prometheus"
+      - targets: ["192.168.56.12:9100"]
+        labels:
+          machine: "cible"
+
+  - job_name: "blackbox_apache"
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://localhost
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: 192.168.56.12:9115
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+alerting:
+  alertmanagers:
+    - static_configs:
+        - targets: ["localhost:9093"]
+```
+
+| Élément | Rôle |
+|---|---|
+| `rule_files` | Liste des fichiers de règles chargés par Prometheus |
+| `alerting` / `alertmanagers` | Adresse à laquelle Prometheus envoie les alertes déclenchées |
+| `localhost:9093` | Alertmanager fonctionne sur la même VM que Prometheus |
+| `evaluation_interval: 15s` | Déjà présent : les règles sont évaluées toutes les 15 secondes |
+
+::: {.callout-warning}
+Conserver les sections `global` et `scrape_configs`, ainsi que toutes les collectes existantes, en particulier le job `blackbox_apache` de @sec-install-blackbox.
+
+Si `rule_files` ou `alerting` existent déjà, compléter leur liste au lieu de créer une deuxième section du même nom. Ne pas placer ces sections à l’intérieur d’un job de `scrape_configs`.
+:::
+
+##### 4. Enregistrer et quitter Nano
+
+1. Appuyer sur `Ctrl + O`.
+2. Appuyer sur `Entrée` pour confirmer le nom du fichier.
+3. Appuyer sur `Ctrl + X`.
+
+##### 5. Vérifier la syntaxe
+
+```bash
+sudo promtool check config /etc/prometheus/prometheus.yml
+```
+
+Résultat attendu :
+
+```text
+Checking /etc/prometheus/prometheus.yml
+  SUCCESS: 1 rule files found
+ SUCCESS: /etc/prometheus/prometheus.yml is valid prometheus config file syntax
+
+Checking /etc/prometheus/alerts.yml
+  SUCCESS: 3 rules found
+```
+
+`promtool` vérifie aussi le fichier de règles référencé.
+
+::: {.callout-warning title="En cas de problème"}
+Si `promtool` affiche une erreur, la corriger avant de redémarrer Prometheus :
+
+- section déjà définie : `rule_files` ou `alerting` a été ajouté deux fois ; compléter la section existante au lieu d’en créer une seconde ;
+- clé inconnue ou type incorrect : une section a été placée dans un job de `scrape_configs`, ou des tabulations ont été utilisées ;
+- erreur dans `alerts.yml` : reprendre l’indentation des règles de l’étape 6.
+:::
+
+##### 6. Définir l’adresse externe de Prometheus
+
+Pour la même raison qu’à l’étape 5, le lien « Source » des notifications doit pointer vers une adresse joignable depuis la machine hôte :
+
+```bash
+sudo cp -an /etc/default/prometheus /etc/default/prometheus.avant-alertmanager
+sudo nano /etc/default/prometheus
+```
+
+Remplacer la ligne `ARGS=""` par :
+
+```bash
+ARGS="--web.external-url=http://192.168.56.10:9090"
+```
+
+Enregistrer et quitter Nano (`Ctrl + O`, `Entrée`, `Ctrl + X`).
+
+::: {.callout-note}
+Lors de notre premier test, cette option n’était pas définie : le message Discord contenait un lien `http://prometheus:9090/graph?...` impossible à ouvrir depuis la machine hôte. Avec l’option, le lien devient `http://192.168.56.10:9090/graph?...`.
+:::
+
+##### 7. Appliquer la configuration
+
+```bash
+sudo systemctl restart prometheus
+sudo systemctl status prometheus --no-pager
+```
+
+Le service doit être `active (running)`, et la ligne `CGroup` doit contenir `--web.external-url=http://192.168.56.10:9090`.
+
+Prometheus relit ses données au démarrage : attendre quelques secondes avant de vérifier qu’il est prêt.
+
+```bash
+sleep 5
+curl -fsS http://localhost:9090/-/ready
+```
+
+Résultat attendu :
+
+```text
+Prometheus Server is Ready.
+```
+
+Si `curl` affiche `Failed to connect` ou `Service Unavailable`, patienter encore quelques secondes et relancer la commande.
+
+##### 8. Vérifier le chargement des règles et de la destination
+
+Vérifier que Prometheus connaît Alertmanager :
+
+```bash
+curl -fsS http://localhost:9090/api/v1/alertmanagers
+```
+
+Résultat attendu :
+
+```text
+{"status":"success","data":{"activeAlertmanagers":[{"url":"http://localhost:9093/api/v2/alerts"}],"droppedAlertmanagers":[]}}
+```
+
+Vérifier que l’adresse externe est prise en compte :
+
+```bash
+curl -fsS http://localhost:9090/api/v1/status/flags | grep -o '"web.external-url":"[^"]*"'
+```
+
+Résultat attendu :
+
+```text
+"web.external-url":"http://192.168.56.10:9090"
+```
+
+Dans le navigateur de la machine hôte, ouvrir la page **Alerts** de Prometheus :
+
+```text
+http://192.168.56.10:9090/classic/alerts
+```
+
+Les règles `NodeExporterCibleDown`, `ApacheDown` et `CollecteSondeHTTPIndisponible` doivent apparaître à l’état **inactive**, en vert.
+
+![Trois règles chargées et inactives dans Prometheus.](images/07_regle_inactive.png){width=650 fig-align="center"}
+
+Les tests de déclenchement des alertes et de protection du webhook sont décrits en @sec-test-am-node, @sec-test-am-apache et @sec-test-securite.
+
+#### Étape 8 : créer un nouveau snapshot
+
+Après validation des tests (@sec-test-am-node, @sec-test-am-apache et @sec-test-securite), vérifier que Node Exporter et Apache sont de nouveau actifs sur `cible` et qu’aucune alerte n’est active, puis créer un snapshot sur **les trois VM** :
+
+- `prometheus`, qui contient maintenant Alertmanager, les règles et le webhook ;
+- `cible` et `grafana`, pour disposer d’un point de restauration cohérent de toute l’infrastructure.
+
+Pour chaque VM :
+
+1. Éteindre proprement la VM :
+
+   ```bash
+   sudo shutdown -h now
+   ```
+
+2. Dans VirtualBox, sélectionner la VM, ouvrir la vue `Snapshots` ou `Instantanés`, puis cliquer sur `Prendre` ou `Take`.
+3. Utiliser le nom :
+
+   ```text
+   05-alertmanager
+   ```
+
+4. Rallumer la VM.
+
+Conserver également les snapshots précédents.
+
+::: {.callout-warning}
+Le snapshot de la VM `prometheus` contient le fichier du webhook. Ne pas partager ce snapshot tel quel : vider le fichier ou révoquer le webhook dans Discord avant de transmettre la VM.
+:::
+
+![Snapshot 05-alertmanager dans VirtualBox.](images/07_snapshot_alertmanager.png){width=650 fig-align="center"}
+
+::: {.callout-warning}
+Cette configuration est destinée au réseau privé du laboratoire.
+
+L’API d’Alertmanager n’a pas d’authentification : toute machine du réseau host-only peut consulter les alertes ou créer un silence sur le port `9093`. Ne pas ajouter de redirection NAT ni exposer ce port publiquement.
+:::
 
 ## Vérification et tests {#sec-tests}
 
@@ -1970,10 +3329,28 @@ Une installation Debian standard n'active aucun pare-feu : les ports `80` et `91
 | 23 | Syntaxe `prometheus.yml` (job blackbox) | `sudo promtool check config ...` | Configuration valide | `SUCCESS` | ✅ |
 | 24 | Point de collecte blackbox | Page `/classic/targets` | `blackbox_apache` `UP` | Point de collecte `UP` | ✅ |
 | 25 | **Panne simulée** : `probe_success` via Prometheus | `probe_success{job="blackbox_apache"}` avec Apache actif / arrêté / relancé | `1`, puis `0`, puis `1` | `1`, puis `0`, puis `1` | ✅ |
-| 26 | Snapshots | Vue Instantanés de VirtualBox | `01` à `04` visibles | Snapshots créés | ✅ |
-| 27 | Sécurité négative | À définir par le groupe | Accès refusé | À compléter | — |
-| 28 | Grafana | À définir (section Grafana) | À définir | À compléter | — |
-| 29 | Alertmanager / Discord | À définir (section Alertmanager) | Notification reçue sur Discord | À compléter | — |
+| 26 | Service Grafana | `sudo systemctl status grafana-server --no-pager` | `active (running)` | À compléter | — |
+| 27 | API locale Grafana | `curl -fsS http://localhost:3000/api/health` | `"database":"ok"` | À compléter | — |
+| 28 | Interface Grafana | Navigateur hôte → `http://192.168.56.11:3000` | Page de connexion accessible | À compléter | — |
+| 29 | Prometheus depuis `grafana` | `curl -fsS http://192.168.56.10:9090/-/ready` | `Prometheus Server is Ready.` | À compléter | — |
+| 30 | Source de données Prometheus | Grafana → **Save & test** | Source de données fonctionnelle | À compléter | — |
+| 31 | Panneaux du tableau de bord | Tableau `Supervision du laboratoire` | Apache `UP`, `prometheus` et `cible` visibles, deux séries CPU et mémoire en % | À compléter | — |
+| 32 | **Panne simulée** : Apache vu depuis Grafana | `sudo systemctl stop apache2` puis `start` | Panneau `DOWN` puis `UP` | À compléter | — |
+| 33 | Version d'Alertmanager | `prometheus-alertmanager --version` | 0.26 ou plus récent | 0.28.1 (Prometheus 2.53.3) | ✅ |
+| 34 | Service Alertmanager | `systemctl status prometheus-alertmanager` ; `curl http://localhost:9093/-/ready` | `active (running)` et `OK` | Service actif, `/-/ready` répond `OK` | ✅ |
+| 35 | Permissions du webhook | `sudo stat -c '%a %U:%G %n' /etc/prometheus/discord_webhook` | `640 root:prometheus`, lisible par `prometheus` | Conforme | ✅ |
+| 36 | Syntaxe `alertmanager.yml` | `sudo -u prometheus amtool check-config ...` | `SUCCESS` | `SUCCESS`, 1 récepteur | ✅ |
+| 37 | Syntaxe des règles | `sudo promtool check rules` et `check config` | `SUCCESS`, 3 règles | `SUCCESS`, 3 règles | ✅ |
+| 38 | Liaison Prometheus → Alertmanager | `curl -fsS http://localhost:9090/api/v1/alertmanagers` | `localhost:9093` actif | `localhost:9093` dans `activeAlertmanagers` | ✅ |
+| 39 | Règles chargées | Page `/classic/alerts` | Trois règles inactives | Trois règles inactives | ✅ |
+| 40 | **Panne simulée** : arrêt de Node Exporter sur `cible` | `sudo systemctl stop prometheus-node-exporter` | `Pending` puis `Firing`, message `[FIRING:1] NodeExporterCibleDown` | Message reçu environ 1 min 30 après l'arrêt | ✅ |
+| 41 | Rétablissement de Node Exporter | `sudo systemctl start prometheus-node-exporter` | Message `[RESOLVED]` | Message reçu | ✅ |
+| 42 | Lien « Source » des notifications | Lien dans le message Discord | Lien vers `192.168.56.10:9090` | Conforme avec `--web.external-url` | ✅ |
+| 43 | **Panne simulée** : arrêt d'Apache | `sudo systemctl stop apache2` | `ApacheDown` en `Firing`, autres règles inactives, message Discord | Conforme, message reçu | ✅ |
+| 44 | Rétablissement d'Apache | `sudo systemctl start apache2` | Message `[RESOLVED] ApacheDown` | Message reçu | ✅ |
+| 45 | **Sécurité négative** : lecture du webhook par `nobody` | `sudo -u nobody test -r /etc/prometheus/discord_webhook` | Lecture refusée | `lecture refusée` | ✅ |
+| 46 | **Sécurité négative** : URL absente de l'API | `curl -fsS http://localhost:9093/api/v2/status` | Seul `webhook_url_file` visible | Seul le chemin du fichier apparaît | ✅ |
+| 47 | Snapshots | Vue Instantanés de VirtualBox | `01` à `05` visibles, `06-grafana` sur `grafana` | `01` à `05` créés ; `06-grafana` à compléter | — |
 
 ### Test 1 — Installation et réseau des VM {#sec-test-vm}
 
@@ -2060,47 +3437,400 @@ sudo systemctl start apache2
 
 Dans Prometheus, `probe_success{job="blackbox_apache"}` vaut `1` avec Apache actif, passe à `0` pendant l'arrêt, puis revient à `1` après redémarrage. Pendant ce temps, le point de collecte `blackbox_apache` et les Node Exporter restent `UP` : la machine est saine, seul le service web est en panne. Les captures sont aux étapes 6 et 9 de @sec-install-blackbox.
 
-### Test 4 — Sécurité négative
+### Test 4 — Panne simulée : Apache vu depuis Grafana {#sec-test-grafana}
 
-À compléter par le groupe.
+Ce test vérifie que le panneau Grafana reflète l'arrêt et le redémarrage d'Apache.
+
+#### 1. Vérifier l'état initial
+
+Sur le tableau de bord Grafana, le panneau `Disponibilité Apache` doit afficher `UP` (valeur `1`).
+
+#### 2. Arrêter Apache
+
+Ouvrir une session sur la VM `cible`.
+
+Vérifier la machine :
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+cible
+```
+
+Arrêter Apache :
+
+```bash
+sudo systemctl stop apache2
+```
+
+Attendre environ 30 secondes, puis actualiser le tableau de bord Grafana.
+
+Le panneau `Disponibilité Apache` doit afficher `DOWN` (valeur `0`).
+
+#### 3. Redémarrer Apache
+
+Sur la VM `cible`, exécuter :
+
+```bash
+sudo systemctl start apache2
+```
+
+Vérifier que le service fonctionne :
+
+```bash
+sudo systemctl status apache2 --no-pager
+```
+
+Le résultat doit contenir :
+
+```text
+Active: active (running)
+```
+
+Attendre environ 30 secondes, puis actualiser le tableau de bord. Le panneau `Disponibilité Apache` doit afficher de nouveau `UP` (valeur `1`).
+
+::: {.callout-warning}
+Ne pas oublier de redémarrer Apache après le test.
+:::
+
+### Test 5 — Panne simulée : arrêt de Node Exporter et notification Discord {#sec-test-am-node}
+
+L’objectif est de vérifier toute la chaîne : échec de collecte, alerte dans Prometheus, transmission à Alertmanager, puis message dans Discord.
+
+#### 1. Vérifier la machine
+
+Dans la session SSH de la VM `cible` :
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+cible
+```
+
+#### 2. Arrêter Node Exporter
+
+```bash
+sudo systemctl stop prometheus-node-exporter
+systemctl is-active prometheus-node-exporter
+```
+
+Résultat attendu pour la dernière commande :
+
+```text
+inactive
+```
+
+Laisser la VM allumée, pour que seule la collecte soit interrompue.
+
+::: {.callout-warning}
+Vérifier que la première commande n’a pas affiché d’erreur `sudo`. Lors de notre premier essai, un mot de passe `sudo` mal saisi n’a pas arrêté le service, et `is-active` affichait toujours `active` : le test n’avait donc pas commencé.
+:::
+
+#### 3. Observer Prometheus
+
+Dans Prometheus, exécuter :
+
+```promql
+up{job="node_exporter", machine="cible"}
+```
+
+Après la collecte suivante (15 secondes au maximum), la valeur passe à `0`.
+
+Dans la page **Alerts**, `NodeExporterCibleDown` passe successivement par deux états :
+
+| État | Signification |
+|---|---|
+| `Pending` (orange) | L’échec est constaté, mais la durée `for: 1m` n’est pas encore écoulée |
+| `Firing` (rouge) | L’échec a duré une minute : l’alerte est déclenchée et envoyée à Alertmanager |
+
+![Alerte NodeExporterCibleDown à l’état Firing dans Prometheus.](images/07_alerte_firing.png){width=650 fig-align="center"}
+
+::: {.callout-warning title="En cas de problème"}
+Si l’alerte ne passe pas à `Pending` :
+
+- vérifier que la requête retourne bien `0`, et non aucune ligne : une requête vide ne déclenche jamais la règle. Comparer le job et l’étiquette `machine` avec @sec-install-prometheus ;
+- vérifier que la règle apparaît dans la page **Alerts** ; sinon, reprendre l’étape 7 de @sec-install-alertmanager.
+
+Si elle reste à `Pending`, attendre que la minute de `for` soit écoulée.
+:::
+
+#### 4. Observer Alertmanager
+
+Sur la VM `prometheus`, dès que l’alerte est `Firing` dans Prometheus, interroger Alertmanager :
+
+```bash
+amtool alert query --alertmanager.url=http://localhost:9093
+```
+
+L’alerte `NodeExporterCibleDown` doit apparaître sur une ligne, avec son heure de début, son résumé « Collecte Node Exporter impossible sur la VM cible » et l’état `active`.
+
+Faire la capture avant de redémarrer Node Exporter : une fois résolue, l’alerte n’apparaît plus.
+
+::: {.callout-tip}
+L’option `-o extended` affiche en plus les étiquettes, les annotations et le lien vers Prometheus :
+
+```bash
+amtool alert query -o extended --alertmanager.url=http://localhost:9093
+```
+
+La sortie est très large : agrandir la fenêtre du terminal pour la lire. Le lien affiché doit commencer par `http://192.168.56.10:9090/graph?...`, ce qui confirme la prise en compte de `--web.external-url`.
+:::
+
+![Alerte reçue par Alertmanager.](images/07_alerte_alertmanager.png){width=650 fig-align="center"}
+
+::: {.callout-warning title="En cas de problème"}
+Si l’alerte est `Firing` dans Prometheus mais absente d’Alertmanager, vérifier sur la VM `prometheus` que la destination est bien déclarée, puis consulter les journaux de Prometheus :
+
+```bash
+curl -fsS http://localhost:9090/api/v1/alertmanagers
+sudo journalctl -u prometheus -n 50 --no-pager
+```
+
+`localhost:9093` doit apparaître dans `activeAlertmanagers` ; sinon, reprendre l’étape 7 de @sec-install-alertmanager.
+:::
+
+#### 5. Vérifier le message Discord
+
+Une dizaine de secondes plus tard (`group_wait`), un message doit apparaître dans `#alertes-labo`. Il faut donc compter **environ une minute et demie** entre l’arrêt du service et la notification : le temps de constater l’échec, la durée `for: 1m`, puis `group_wait`. Son titre est :
+
+```text
+[FIRING:1] NodeExporterCibleDown 192.168.56.12:9100 (node_exporter cible warning)
+```
+
+Le message reprend les étiquettes (`alertname`, `instance`, `job`, `machine`, `severity`), les annotations `summary` et `description`, et un lien **Source** vers le graphique Prometheus de l’alerte. Ce lien doit commencer par `http://192.168.56.10:9090/graph?...` et s’ouvrir depuis la machine hôte.
+
+![Notification de panne reçue dans Discord.](images/07_notification_panne.png){width=650 fig-align="center"}
+
+::: {.callout-important}
+Attendre la réception du message de panne avant de passer au rétablissement.
+:::
+
+::: {.callout-warning title="En cas de problème"}
+Si l’alerte est dans Alertmanager mais qu’aucun message n’arrive après trois minutes, ne pas valider le test. Sur la VM `prometheus`, consulter les erreurs d’envoi et tester l’accès Internet :
+
+```bash
+sudo journalctl -u prometheus-alertmanager -n 50 --no-pager | grep -i -E 'discord|notify|error'
+curl -sI https://discord.com | head -n 1
+```
+
+Vérifier aussi qu’aucun silence n’est actif (`amtool silence query --alertmanager.url=http://localhost:9093` ne doit rien lister), et que le webhook fonctionne avec le test facultatif de l’étape 3 de @sec-install-alertmanager. Une URL mal collée (guillemets, espace, URL tronquée) se corrige en rouvrant le fichier de l’étape 4 de @sec-install-alertmanager. Masquer toute URL de webhook avant de partager des journaux.
+
+Si le lien **Source** commence par `http://prometheus:9090`, l’option `--web.external-url` de l’étape 7 de @sec-install-alertmanager n’est pas prise en compte.
+:::
+
+#### 6. Vérifier le rétablissement
+
+##### 1. Redémarrer Node Exporter
+
+Dans la session SSH de la VM `cible` :
+
+```bash
+sudo systemctl start prometheus-node-exporter
+systemctl is-active prometheus-node-exporter
+```
+
+Résultat attendu pour la dernière commande :
+
+```text
+active
+```
+
+##### 2. Vérifier le retour à la normale
+
+Dans Prometheus, relancer :
+
+```promql
+up{job="node_exporter", machine="cible"}
+```
+
+La valeur revient à `1`. Dans la page **Alerts**, la règle redevient inactive. Dans Alertmanager, l’alerte disparaît de la liste des alertes actives.
+
+##### 3. Vérifier le message de rétablissement
+
+Grâce à `send_resolved: true`, un second message arrive dans Discord, avec une bordure verte :
+
+```text
+[RESOLVED] NodeExporterCibleDown 192.168.56.12:9100 (node_exporter cible warning)
+```
+
+Ce message peut attendre le prochain `group_interval` (une minute au maximum) : il n’est pas forcément immédiat.
+
+![Notification de rétablissement reçue dans Discord.](images/07_notification_retablissement.png){width=650 fig-align="center"}
+
+::: {.callout-important}
+Redémarrer Node Exporter à la fin du test, même si une vérification a échoué, et vérifier son état `active` avant de quitter la VM.
+:::
+
+### Test 6 — Panne simulée : arrêt d'Apache et notification Discord {#sec-test-am-apache}
+
+L’objectif est de vérifier que l’arrêt du seul service web, VM toujours en bonne santé, est détecté et notifié.
+
+#### 1. Vérifier la machine
+
+Dans la session SSH de la VM `cible` :
+
+```bash
+hostname
+```
+
+Résultat attendu :
+
+```text
+cible
+```
+
+#### 2. Arrêter Apache
+
+```bash
+sudo systemctl stop apache2
+systemctl is-active apache2
+```
+
+Résultat attendu pour la dernière commande :
+
+```text
+inactive
+```
+
+Laisser Node Exporter et blackbox_exporter fonctionner : seul le service web doit être interrompu.
+
+#### 3. Observer Prometheus
+
+Dans Prometheus, exécuter :
+
+```promql
+probe_success{job="blackbox_apache"}
+```
+
+Après la collecte suivante, la valeur passe à `0`. Dans la page **Alerts**, `ApacheDown` passe à `Pending`, puis à `Firing` après une minute.
+
+Les deux autres règles doivent rester inactives :
+
+- `CollecteSondeHTTPIndisponible`, car blackbox_exporter répond toujours (`up{job="blackbox_apache"}` reste à `1`) ;
+- `NodeExporterCibleDown`, car la VM est toujours collectée.
+
+![Alerte ApacheDown à l’état Firing dans Prometheus.](images/07_alerte_apache_firing.png){width=650 fig-align="center"}
+
+::: {.callout-warning title="En cas de problème"}
+Si `ApacheDown` reste inactive :
+
+- vérifier que `probe_success{job="blackbox_apache"}` retourne une ligne à `0`. Si la requête ne retourne rien, le nom du job ne correspond pas : le vérifier avec `up{job=~"blackbox.*"}` et corriger les règles de l’étape 6 de @sec-install-alertmanager ;
+- si `probe_success` reste à `1`, vérifier qu’Apache est bien arrêté (`systemctl is-active apache2`).
+:::
+
+#### 4. Vérifier le message Discord
+
+Un message doit apparaître dans `#alertes-labo`, avec le titre :
+
+```text
+[FIRING:1] ApacheDown http://localhost/ (blackbox_apache critical)
+```
+
+L’instance affichée est `http://localhost` (Discord la transforme en lien `http://localhost/`), c’est-à-dire l’adresse testée par blackbox_exporter depuis la VM `cible` (voir @sec-install-blackbox).
+
+![Notification ApacheDown reçue dans Discord.](images/07_notification_apache_panne.png){width=650 fig-align="center"}
+
+#### 5. Redémarrer Apache
+
+```bash
+sudo systemctl start apache2
+systemctl is-active apache2
+```
+
+Résultat attendu :
+
+```text
+active
+```
+
+`probe_success` revient à `1`, la règle `ApacheDown` redevient inactive, puis un message `[RESOLVED] ApacheDown` arrive dans Discord.
+
+![Notification de rétablissement d’Apache dans Discord.](images/07_notification_apache_retablissement.png){width=650 fig-align="center"}
+
+::: {.callout-important}
+Redémarrer Apache à la fin du test, même si une vérification a échoué, et vérifier son état `active` avant de quitter la VM.
+:::
+
+::: {.callout-note}
+Si toute la VM `cible` est éteinte, blackbox_exporter s’arrête aussi : `probe_success` disparaît au lieu de passer à `0`, et `ApacheDown` ne se déclenche pas. Ce sont alors `CollecteSondeHTTPIndisponible` et `NodeExporterCibleDown` qui préviennent de la panne.
+:::
+
+### Test 7 — Sécurité négative : protection du webhook Discord {#sec-test-securite}
+
+Toutes les commandes de cette étape sont à exécuter sur la VM `prometheus`.
+
+Ce test de sécurité négatif vérifie qu’un compte quelconque ne peut pas lire le secret.
+
+#### 1. Tester la lecture avec un compte non privilégié
+
+```bash
+sudo -u nobody test -r /etc/prometheus/discord_webhook && echo "lecture autorisée" || echo "lecture refusée"
+```
+
+Résultat attendu :
+
+```text
+lecture refusée
+```
+
+À comparer avec le test de l’étape 4 de @sec-install-alertmanager, où le compte `prometheus` obtenait `lecture autorisée`.
+
+#### 2. Vérifier que l’URL n’apparaît pas dans l’API
+
+L’API d’Alertmanager affiche sa configuration à toute personne qui accède au port `9093`. Vérifier que seul le chemin du fichier apparaît :
+
+```bash
+curl -fsS http://localhost:9093/api/v2/status | grep -o 'webhook_url[^,]*'
+```
+
+Résultat attendu :
+
+```text
+webhook_url_file: /etc/prometheus/discord_webhook\n    title: ...
+```
+
+L’URL `https://discord.com/api/webhooks/...` ne doit pas apparaître. C’est l’intérêt de `webhook_url_file` par rapport à `webhook_url`.
+
+![Lecture du webhook refusée au compte nobody.](images/07_test_permissions_webhook.png){width=650 fig-align="center"}
+
+Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessible sans authentification sur le réseau host-only (voir « Problèmes courants »).
 
 ## Problèmes rencontrés
 
-**1. [Titre du problème]**
+**1. Erreurs de mise à jour APT et suspicion de décalage de l'horloge**
 
-*Symptôme :* …
+*Symptôme :* sur la VM `grafana`, la commande `sudo apt update` affichait des erreurs de vérification des signatures des dépôts Debian et Grafana, avec le message `Not live until ...`. L'installation de Grafana échouait ensuite avec le message `Impossible de trouver le paquet grafana`.
 
-*Cause :* …
+*Cause :* un décalage de la date ou de l'heure de la VM était suspecté. Les signatures des dépôts semblaient ne pas encore être valides par rapport à l'horloge du système. Cette cause reste à confirmer, car les sorties de vérification de l'heure n'ont pas été conservées.
 
-*Solution :* …
-
----
-
-**2. [Titre du problème]**
-
-*Symptôme :* …
-
-*Cause :* …
-
-*Solution :* …
+*Solution :* la démarche de résolution prévue était de vérifier l'horloge avec `date` et `timedatectl`, de corriger la date ou la synchronisation si nécessaire, puis de relancer `sudo apt update` avant de réessayer l'installation de Grafana. La résolution définitive n'est pas confirmée dans les éléments conservés.
 
 ## Distribution des tâches
 
-| Membre | Tâches réalisées |
+| Membre | Contributions identifiables |
 |---|---|
-| Marouane Aarrass | … |
-| Kévin Akator | … |
-| Fodé Bangura | … |
-| Jordi van Cuijlenborg | … |
+| Kévin Akator (kevatorVinci) | Initialisation et organisation du dépôt, ajout de l'architecture, contributions aux captures de configuration réseau et des VM, ajout des preuves de validation Prometheus avec promtool et de consultation des métriques de la cible, préparation des documents Quarto. |
+| Marouane Aarrass (marouane-aarrass-vinci) | Ajout et mise à jour du guide Grafana, travail sur la partie 6, ajout de captures et de précisions documentaires. |
+| Fodé Bangura (fode224) | Contributions concernant la VM cible, rédaction de la documentation Apache et blackbox_exporter, ajout de captures des cibles supervisées et réorganisation des images. |
+| Jordi van Cuijlenborg (jordi-vancuijlenborg-vinci) | Ajout du guide d'installation d'Alertmanager, ajout des captures associées et amélioration du fichier .gitignore. |
 
 ## Améliorations possibles
 
 - **Sonde depuis une autre VM :** le blackbox_exporter teste Apache localement depuis la VM `cible` (`http://localhost`). Le déplacer sur la VM `prometheus` et sonder `http://192.168.56.12` permettrait d'évaluer aussi le chemin réseau, et donc de détecter une coupure réseau en plus d'un arrêt d'Apache.
 - **Pare-feu sur les VM :** aucun pare-feu n'est actif ; les ports `9090`, `9100` et `9115` sont ouverts à tout le réseau host-only. Des règles `nftables` limitant `9100` et `9115` à `192.168.56.10` réduiraient la surface d'exposition.
+- **Alertmanager sur une autre VM :** Prometheus et Alertmanager partagent la VM `prometheus` ; si cette VM tombe, aucune notification ne peut partir. Installer Alertmanager sur la VM `grafana` (et faire surveiller Prometheus par une seconde instance) supprimerait ce point unique de défaillance.
 - **Authentification et TLS :** les interfaces Prometheus et exporters sont en HTTP sans authentification. Le fichier `web.yml` (`--web.config.file`) de Prometheus et des exporters permet d'activer l'authentification basique et TLS.
 
 ## Conclusion
 
-Les étapes documentées mettent en place les VM et leur réseau, Prometheus, Node Exporter sur `prometheus` et `cible`, Apache, puis une sonde HTTP blackbox_exporter reliée à Prometheus. Les vérifications de la section 6 montrent que la collecte système et la détection d'un arrêt d'Apache fonctionnent. La visualisation Grafana, la gestion des alertes et la notification Discord restent à finaliser.
+Le projet met en place une chaîne de supervision complète sur trois VM Debian : Prometheus collecte les métriques système de Node Exporter et le résultat d'une sonde HTTP blackbox_exporter sur Apache ; Grafana les affiche dans un tableau de bord ; Alertmanager envoie une notification Discord en cas de panne et lors du retour à la normale. Les tests de la section 6 montrent que la collecte, la détection d'un arrêt d'Apache alors que la machine reste saine, et la chaîne d'alerte jusqu'à Discord fonctionnent, et que l'URL secrète du webhook est protégée.
 
 …
