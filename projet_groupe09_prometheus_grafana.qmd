@@ -17,6 +17,12 @@ format:
     code-copy: true
     mermaid:
       theme: neutral
+    include-in-header:
+      text: |
+        <style>
+          /* Les commandes longues des tableaux passent à la ligne au lieu de déborder sur le sommaire */
+          table code { white-space: pre-wrap; overflow-wrap: anywhere; }
+        </style>
 ---
 
 **Groupe 09**
@@ -2118,7 +2124,7 @@ Active: active (running)
 
 ##### 4. Vérifier que l'API locale répond
 
-Attendre quelques secondes, puis exécuter :
+Au premier démarrage, Grafana initialise sa base de données : l'API peut mettre une à deux minutes à répondre. Pendant ce temps, `curl` affiche `Could not connect to server`. Patienter, puis exécuter :
 
 ```bash
 curl -fsS http://localhost:3000/api/health
@@ -2394,6 +2400,8 @@ Après avoir terminé les tests et vérifié qu'Apache fonctionne de nouveau :
    ```
 
 6. Redémarrer la VM `grafana`.
+
+![Snapshot 06-grafana dans la vue Instantanés de VirtualBox.](images/06_snapshot_grafana.png){width=650 fig-align="center"}
 
 ### Installation d'Alertmanager et configuration des notifications Discord (sur VM `prometheus`) {#sec-install-alertmanager}
 
@@ -3309,7 +3317,7 @@ L’API d’Alertmanager n’a pas d’authentification : toute machine du rése
 | 1 | Version de Debian (3 VM) | `cat /etc/os-release` | Debian GNU/Linux 13 (trixie) | Debian GNU/Linux 13 (trixie) identifié sur les trois VM | ✅ |
 | 2 | IP host-only (3 VM) | `ip -br a` | IP du plan d'adressage | `192.168.56.10/24`, `.11/24` et `.12/24` sur Prometheus, Grafana et Cible | ✅ |
 | 3 | Communication entre VM | `ping -c 3` vers les deux autres VM | 0 % de perte | Les six tests se terminent avec 0 % de perte | ✅ |
-| 4 | Accès aux dépôts (3 VM) | `sudo apt update` | Se termine sans erreur | Listes de paquets actualisées sans erreur | ✅ |
+| 4 | Accès aux dépôts (3 VM) | `sudo apt update` | Se termine sans erreur | Listes de paquets actualisées sans erreur sur les trois VM | ✅ |
 | 5 | SSH depuis l'hôte | `ssh <utilisateur>@192.168.56.1x` | Connexion réussie | Connexion établie vers Prometheus, Grafana et Cible | ✅ |
 | 6 | Version de Prometheus | `prometheus --version` | Une version est affichée | La commande affiche la version installée | ✅ |
 | 7 | Service Prometheus | `sudo systemctl status prometheus --no-pager` | `active (running)` | Service actif | ✅ |
@@ -3331,13 +3339,13 @@ L’API d’Alertmanager n’a pas d’authentification : toute machine du rése
 | 23 | Syntaxe `prometheus.yml` (job blackbox) | `sudo promtool check config ...` | Configuration valide | `SUCCESS` | ✅ |
 | 24 | Point de collecte blackbox | Page `/classic/targets` | `blackbox_apache` `UP` | Point de collecte `UP` | ✅ |
 | 25 | **Panne simulée** : `probe_success` via Prometheus | `probe_success{job="blackbox_apache"}` avec Apache actif / arrêté / relancé | `1`, puis `0`, puis `1` | `1`, puis `0`, puis `1` | ✅ |
-| 26 | Service Grafana | `sudo systemctl status grafana-server --no-pager` | `active (running)` | À compléter | — |
-| 27 | API locale Grafana | `curl -fsS http://localhost:3000/api/health` | `"database":"ok"` | À compléter | — |
-| 28 | Interface Grafana | Navigateur hôte → `http://192.168.56.11:3000` | Page de connexion accessible | À compléter | — |
-| 29 | Prometheus depuis `grafana` | `curl -fsS http://192.168.56.10:9090/-/ready` | `Prometheus Server is Ready.` | À compléter | — |
-| 30 | Source de données Prometheus | Grafana → **Save & test** | Source de données fonctionnelle | À compléter | — |
-| 31 | Panneaux du tableau de bord | Tableau `Supervision du laboratoire` | Apache `UP`, `prometheus` et `cible` visibles, deux séries CPU et mémoire en % | À compléter | — |
-| 32 | **Panne simulée** : Apache vu depuis Grafana | `sudo systemctl stop apache2` puis `start` | Panneau `DOWN` puis `UP` | À compléter | — |
+| 26 | Service Grafana | `sudo systemctl status grafana-server --no-pager` | `active (running)` | `active (running)` (Grafana 13.3.2) | ✅ |
+| 27 | API locale Grafana | `curl -fsS http://localhost:3000/api/health` | `"database":"ok"` | `"database": "ok"`, version `13.3.2` | ✅ |
+| 28 | Interface Grafana | Navigateur hôte → `http://192.168.56.11:3000` | Page de connexion accessible | Page de connexion affichée depuis l'hôte | ✅ |
+| 29 | Prometheus depuis `grafana` | `curl -fsS http://192.168.56.10:9090/-/ready` | `Prometheus Server is Ready.` | `Prometheus Server is Ready.` | ✅ |
+| 30 | Source de données Prometheus | Grafana → **Save & test** | Source de données fonctionnelle | `Successfully queried the Prometheus API.` | ✅ |
+| 31 | Panneaux du tableau de bord | Tableau `Supervision du laboratoire` | Apache `UP`, `prometheus` et `cible` visibles, deux séries CPU et mémoire en % | Apache `UP`, `prometheus` et `cible` `UP`, une série par machine en % pour le CPU et la mémoire | ✅ |
+| 32 | **Panne simulée** : Apache vu depuis Grafana | `sudo systemctl stop apache2` puis `start` | Panneau `DOWN` puis `UP` | `probe_success` à `0` 10 s après l'arrêt, panneau `DOWN` ; retour à `UP` après `start` | ✅ |
 | 33 | Version d'Alertmanager | `prometheus-alertmanager --version` | 0.26 ou plus récent | 0.28.1 (Prometheus 2.53.3) | ✅ |
 | 34 | Service Alertmanager | `systemctl status prometheus-alertmanager` ; `curl http://localhost:9093/-/ready` | `active (running)` et `OK` | Service actif, `/-/ready` répond `OK` | ✅ |
 | 35 | Permissions du webhook | `sudo stat -c '%a %U:%G %n' /etc/prometheus/discord_webhook` | `640 root:prometheus`, lisible par `prometheus` | Conforme | ✅ |
@@ -3352,7 +3360,9 @@ L’API d’Alertmanager n’a pas d’authentification : toute machine du rése
 | 44 | Rétablissement d'Apache | `sudo systemctl start apache2` | Message `[RESOLVED] ApacheDown` | Message reçu | ✅ |
 | 45 | **Sécurité négative** : lecture du webhook par `nobody` | `sudo -u nobody test -r /etc/prometheus/discord_webhook` | Lecture refusée | `lecture refusée` | ✅ |
 | 46 | **Sécurité négative** : URL absente de l'API | `curl -fsS http://localhost:9093/api/v2/status` | Seul `webhook_url_file` visible | Seul le chemin du fichier apparaît | ✅ |
-| 47 | Snapshots | Vue Instantanés de VirtualBox | `01` à `05` visibles, `06-grafana` sur `grafana` | `01` à `05` créés ; `06-grafana` à compléter | — |
+| 47 | Snapshots | Vue Instantanés de VirtualBox | `01` à `05` visibles, `06-grafana` sur `grafana` | `01` à `05` créés ; `06-grafana` créé sur `grafana` | ✅ |
+
+: Récapitulatif des tests {tbl-colwidths="[4,15,29,17,28,7]"}
 
 ### Test 1 — Installation et réseau des VM {#sec-test-vm}
 
@@ -3447,6 +3457,8 @@ Ce test vérifie que le panneau Grafana reflète l'arrêt et le redémarrage d'A
 
 Sur le tableau de bord Grafana, le panneau `Disponibilité Apache` doit afficher `UP` (valeur `1`).
 
+![Tableau de bord Supervision du laboratoire : Apache et les deux machines à UP, CPU et mémoire par machine.](images/06_test_tableau_de_bord.png){width=650 fig-align="center"}
+
 #### 2. Arrêter Apache
 
 Ouvrir une session sur la VM `cible`.
@@ -3471,7 +3483,11 @@ sudo systemctl stop apache2
 
 Attendre environ 30 secondes, puis actualiser le tableau de bord Grafana.
 
-Le panneau `Disponibilité Apache` doit afficher `DOWN` (valeur `0`).
+Le panneau `Disponibilité Apache` doit afficher `DOWN` (valeur `0`). Les panneaux `prometheus` et `cible` restent `UP` : la machine fonctionne, seul le service web est arrêté.
+
+Lors de notre test, `probe_success` est passé à `0` environ 10 secondes après l'arrêt, et Alertmanager a envoyé la notification Discord `[FIRING:1] ApacheDown` environ 1 min 30 après l'arrêt (test 43).
+
+![Panneau Disponibilité Apache à DOWN pendant l'arrêt d'Apache.](images/06_test_apache_down.png){width=650 fig-align="center"}
 
 #### 3. Redémarrer Apache
 
@@ -3494,6 +3510,8 @@ Active: active (running)
 ```
 
 Attendre environ 30 secondes, puis actualiser le tableau de bord. Le panneau `Disponibilité Apache` doit afficher de nouveau `UP` (valeur `1`).
+
+![Panneau Disponibilité Apache revenu à UP après le redémarrage.](images/06_test_apache_up.png){width=650 fig-align="center"}
 
 ::: {.callout-warning}
 Ne pas oublier de redémarrer Apache après le test.
@@ -3815,6 +3833,22 @@ Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessibl
 
 *Solution :* la démarche de résolution prévue était de vérifier l'horloge avec `date` et `timedatectl`, de corriger la date ou la synchronisation si nécessaire, puis de relancer `sudo apt update` avant de réessayer l'installation de Grafana. La résolution définitive n'est pas confirmée dans les éléments conservés.
 
+**2. Lien « Source » inutilisable dans les notifications Discord**
+
+*Symptôme :* lors du premier test d'Alertmanager, le message Discord contenait un lien **Source** de la forme `http://prometheus:9090/graph?...`, impossible à ouvrir depuis la machine hôte.
+
+*Cause :* sans indication contraire, Prometheus construit ce lien à partir du nom de la machine (`prometheus`). Ce nom n'est connu que des VM, grâce à leur fichier `/etc/hosts`. La machine hôte ne sait pas le résoudre.
+
+*Solution :* ajouter l'option `--web.external-url=http://192.168.56.10:9090` dans `/etc/default/prometheus`, puis redémarrer le service (étape 7 de @sec-install-alertmanager). Le lien devient `http://192.168.56.10:9090/graph?...` (test 42).
+
+**3. Panne simulée qui ne démarre pas à cause d'un mot de passe `sudo` mal saisi**
+
+*Symptôme :* lors du premier essai du test 5, après la commande d'arrêt de Node Exporter, `systemctl is-active` affichait toujours `active` et aucune alerte n'apparaissait.
+
+*Cause :* le mot de passe demandé par `sudo` avait été mal saisi. La commande `systemctl stop` n'a donc pas été exécutée, et le service n'a jamais été arrêté.
+
+*Solution :* relancer la commande, vérifier qu'aucune erreur `sudo` n'est affichée, puis contrôler avec `systemctl is-active` que le service est bien `inactive` avant d'observer Prometheus. Cette vérification a été ajoutée au test 5.
+
 ## Distribution des tâches
 
 | Membre | Contributions identifiables |
@@ -3822,7 +3856,7 @@ Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessibl
 | Kévin Akator (kevatorVinci) | Initialisation et organisation du dépôt, ajout de l'architecture, contributions aux captures de configuration réseau et des VM, ajout des preuves de validation Prometheus avec promtool et de consultation des métriques de la cible, préparation des documents Quarto. |
 | Marouane Aarrass (marouane-aarrass-vinci) | Ajout et mise à jour du guide Grafana, travail sur la partie 6, ajout de captures et de précisions documentaires. |
 | Fodé Bangura (fode224) | Contributions concernant la VM cible, rédaction de la documentation Apache et blackbox_exporter, ajout de captures des cibles supervisées et réorganisation des images. |
-| Jordi van Cuijlenborg (jordi-vancuijlenborg-vinci) | Ajout du guide d'installation d'Alertmanager, ajout des captures associées et amélioration du fichier .gitignore. |
+| Jordi van Cuijlenborg (jordi-vancuijlenborg-vinci) | Installation d'Alertmanager et des notifications Discord, avec le guide et les captures associées ; réalisation et rédaction des tests de la section Vérification et tests ; rédaction des problèmes rencontrés ; relecture de cohérence du rapport ; amélioration du fichier .gitignore. |
 
 ## Améliorations possibles
 
