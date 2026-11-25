@@ -59,7 +59,7 @@ Dans VirtualBox, créer une fois l'adaptateur host-only et régler l'hôte sur `
 flowchart LR
   H[Machine hôte<br/>192.168.56.1] -->|HTTP :9090| P
   H -->|HTTP :3000| G
-  subgraph NET[Host-only 192.168.56.0/24; chaque VM dispose aussi d'une carte NAT]
+  subgraph NET["Host-only 192.168.56.0/24; chaque VM dispose aussi d'une carte NAT"]
     subgraph VMP[VM prometheus — 192.168.56.10]
       P[Prometheus :9090]
       NP[Node Exporter :9100]
@@ -1953,8 +1953,8 @@ Grafana interroge Prometheus. Prometheus récupère les métriques de Node Expor
 flowchart LR
   H["Navigateur Windows"] -->|"http://192.168.56.11:3000"| G["Grafana<br/>VM grafana"]
   G -->|"requêtes PromQL"| P["Prometheus<br/>192.168.56.10:9090"]
-  N["Node Exporter<br/>VM prometheus et VM cible"] -->|"métriques système"| P
-  B["blackbox_exporter<br/>192.168.56.12:9115"] -->|"résultat de la sonde"| P
+  P -->|"collecte /metrics :9100"| N["Node Exporter<br/>VM prometheus et VM cible"]
+  P -->|"collecte /probe :9115"| B["blackbox_exporter<br/>192.168.56.12:9115"]
   B -->|"vérifie"| A["Apache<br/>192.168.56.12:80"]
 ```
 
@@ -2424,8 +2424,8 @@ Chaque incident est testé en arrêtant le service concerné sur la VM `cible`, 
 
 ```{mermaid}
 flowchart LR
-    NE["Node Exporter<br/>cible :9100"] -->|collecte| P["Prometheus<br/>:9090"]
-    BB["blackbox_exporter<br/>cible :9115"] -->|résultat de sonde| P
+    P["Prometheus<br/>:9090"] -->|"collecte /metrics :9100"| NE["Node Exporter<br/>cible :9100"]
+    P -->|"collecte /probe :9115"| BB["blackbox_exporter<br/>cible :9115"]
     P -->|alerte déclenchée| AM["Alertmanager<br/>:9093"]
     AM -->|HTTPS 443 via NAT| D["Salon Discord"]
 ```
