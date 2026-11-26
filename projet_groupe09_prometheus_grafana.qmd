@@ -3869,9 +3869,9 @@ Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessibl
 
 
 
-Ce projet a permis de mettre en place une chaîne de supervision complète reposant sur trois machines virtuelles Debian. La VM cible héberge le serveur web Apache ainsi que Node Exporter, qui expose les métriques système de la machine. La VM Prometheus centralise la collecte de ces métriques et utilise blackbox_exporter pour vérifier la disponibilité HTTP d'Apache. Enfin, la VM Grafana permet de visualiser les données collectées dans un tableau de bord, tandis qu'Alertmanager assure l'envoi de notifications sur Discord en cas de panne et lors du retour à la normale.
+Ce projet a permis de mettre en place une chaîne de supervision complète sur trois machines virtuelles Debian. La VM cible héberge le serveur web Apache, Node Exporter et blackbox_exporter, qui vérifie la disponibilité HTTP d'Apache. La VM prometheus héberge Prometheus, qui collecte les métriques des deux Node Exporter et le résultat de la sonde, ainsi qu'Alertmanager, qui envoie les notifications Discord en cas de panne et lors du retour à la normale. La VM grafana affiche les données collectées dans un tableau de bord.
 
 Les tests réalisés dans la section 6 ont permis de vérifier le bon fonctionnement de l'ensemble de la chaîne : collecte des métriques, détection de l'indisponibilité d'Apache alors que la VM cible reste opérationnelle, transmission des alertes jusqu'à Discord et notification du rétablissement du service. La protection de l'URL secrète du webhook a également été vérifiée.
 
 Cette réalisation montre l'intérêt de combiner plusieurs outils spécialisés pour disposer d'une vision centralisée de l'état d'une infrastructure et réagir rapidement aux incidents. Elle constitue une base fonctionnelle de supervision, même si certains aspects pourraient encore être renforcés, notamment la sécurisation des communications, le filtrage des accès réseau et la tolérance aux pannes, comme présenté dans la section consacrée aux améliorations possibles.
-…
+
