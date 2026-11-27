@@ -2278,7 +2278,7 @@ Un écran de création de panneau apparaît.
 
 ##### 2. Ajouter une requête dans un panneau
 
-Pour chaque panneau (répéter cela 4 fois en ajustant le titre, la visualisation et la requête selon les panneaux de la section 3 ci dessous):
+Pour chaque panneau (répéter cela 4 fois en ajustant le titre, la visualisation et la requête selon les panneaux décrits aux sous-étapes 3 à 6 ci-dessous):
 
 1. Repérer la zone Queries, située sous le graphique.
 
@@ -2290,7 +2290,7 @@ Pour chaque panneau (répéter cela 4 fois en ajustant le titre, la visualisatio
    ![Passage en mode Code.](images/06_selectionner_code.png){width=58% fig-align="center"}
 
 4. Cliquer dans le champ Enter a PromQL query....
-5. Copier la requête correspondant au panneau (voir section 3 en dessous, chaque panneau possède une requête)
+5. Copier la requête correspondant au panneau (chaque panneau des sous-étapes 3 à 6 indique sa requête)
 6. Cliquer sur Run queries pour exécuter la requête.
 7. Dans All visualizations (en haut à droite), choisir le type de visualisation indiqué pour le panneau (Stat ou Time series).
 
@@ -2317,7 +2317,7 @@ Les requêtes ci-dessous utilisent les noms de jobs et l'étiquette machine déf
 Ce panneau indique si Apache répond à la sonde HTTP.
 
 - **Titre :** `Disponibilité Apache`
-- **Visualisation :** `Stat` (appuyer sur all visualization ou change en haut à droite et selectionner stat)
+- **Visualisation :** `Stat` (cliquer sur All visualizations ou Change en haut à droite, puis sélectionner Stat)
 - **Requête :**
 
 ```promql
@@ -3391,8 +3391,8 @@ L’API d’Alertmanager n’a pas d’authentification : toute machine du rése
 | 23 | Syntaxe `prometheus.yml` (job blackbox) | `sudo promtool check config ...` | Configuration valide | `SUCCESS` | ✅ |
 | 24 | Point de collecte blackbox | Page `/classic/targets` | `blackbox_apache` `UP` | Point de collecte `UP` | ✅ |
 | 25 | **Panne simulée** : `probe_success` via Prometheus | `probe_success{job="blackbox_apache"}` avec Apache actif / arrêté / relancé | `1`, puis `0`, puis `1` | `1`, puis `0`, puis `1` | ✅ |
-| 26 | Service Grafana | `sudo systemctl status grafana-server --no-pager` | `active (running)` | `active (running)` (Grafana 13.3.2) | ✅ |
-| 27 | API locale Grafana | `curl -fsS http://localhost:3000/api/health` | `"database":"ok"` | `"database": "ok"`, version `13.3.2` | ✅ |
+| 26 | Service Grafana | `sudo systemctl status grafana-server --no-pager` | `active (running)` | `active (running)` (Grafana 13.3.1) | ✅ |
+| 27 | API locale Grafana | `curl -fsS http://localhost:3000/api/health` | `"database":"ok"` | `"database": "ok"`, version `13.3.1` | ✅ |
 | 28 | Interface Grafana | Navigateur hôte → `http://192.168.56.11:3000` | Page de connexion accessible | Page de connexion affichée depuis l'hôte | ✅ |
 | 29 | Prometheus depuis `grafana` | `curl -fsS http://192.168.56.10:9090/-/ready` | `Prometheus Server is Ready.` | `Prometheus Server is Ready.` | ✅ |
 | 30 | Source de données Prometheus | Grafana → **Save & test** | Source de données fonctionnelle | `Successfully queried the Prometheus API.` | ✅ |
@@ -3905,10 +3905,10 @@ Ce test porte uniquement sur le secret. L’API d’Alertmanager reste accessibl
 
 | Membre | Contributions identifiables |
 |---|---|
-| Kévin Akator (kevatorVinci) | Initialisation et organisation du dépôt, ajout de l'architecture, contributions aux captures de configuration réseau et des VM, ajout des preuves de validation Prometheus avec promtool et de consultation des métriques de la cible, préparation des documents Quarto. |
-| Marouane Aarrass (marouane-aarrass-vinci) | Ajout et mise à jour du guide Grafana, travail sur la partie 6, ajout de captures et de précisions documentaires. |
-| Fodé Bangura (fode224) | Contributions concernant la VM cible, rédaction de la documentation Apache et blackbox_exporter, ajout de captures des cibles supervisées et réorganisation des images. |
-| Jordi van Cuijlenborg (jordi-vancuijlenborg-vinci) | Installation d'Alertmanager et des notifications Discord, avec le guide et les captures associées ; réalisation et rédaction des tests de la section Vérification et tests ; rédaction des problèmes rencontrés ; relecture de cohérence du rapport ; amélioration du fichier .gitignore. |
+| Kévin Akator  | Initialisation et organisation du dépôt, ajout de l'architecture, contributions aux captures de configuration réseau et des VM, ajout des preuves de validation Prometheus avec promtool et de consultation des métriques de la cible, préparation des documents Quarto. |
+| Marouane Aarrass  | Ajout et mise à jour du guide Grafana, installation de Grafana et création du tableau de bord, ajout de captures et de précisions documentaires. |
+| Fodé Bangura  | Contributions concernant la VM cible, rédaction de la documentation Apache et blackbox_exporter, ajout de captures des cibles supervisées et réorganisation des images. |
+| Jordi van Cuijlenborg  | Installation d'Alertmanager et des notifications Discord, avec le guide et les captures associées ; réalisation et rédaction des tests de la section Vérification et tests ; rédaction des problèmes rencontrés ; relecture de cohérence du rapport ; amélioration du fichier .gitignore. |
 
 ## Améliorations possibles
 
@@ -3927,3 +3927,4 @@ Les tests réalisés dans la section 6 ont permis de vérifier le bon fonctionne
 
 Cette réalisation montre l'intérêt de combiner plusieurs outils spécialisés pour disposer d'une vision centralisée de l'état d'une infrastructure et réagir rapidement aux incidents. Elle constitue une base fonctionnelle de supervision, même si certains aspects pourraient encore être renforcés, notamment la sécurisation des communications, le filtrage des accès réseau et la tolérance aux pannes, comme présenté dans la section consacrée aux améliorations possibles.
 
+De notre côté, nous avons trouvé ce projet intéressant. Nous avons trouvé particulièrement motivant de voir comment des outils de supervision peuvent être reliés à un service comme Discord pour prévenir automatiquement d'une panne. Le projet nous a aussi permis de mieux comprendre concrètement comment des machines communiquent entre elles sur un réseau.
