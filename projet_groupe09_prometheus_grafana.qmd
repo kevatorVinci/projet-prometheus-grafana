@@ -2038,6 +2038,8 @@ Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
 sudo apt update
 ```
 
+![Mise à jour de la liste des paquets sur la VM grafana.](images/06_actualiser_la_liste_paquets.png){width=70% fig-align="center"}
+
 ##### 2. Installer les outils nécessaires
 
 ```bash
@@ -2078,11 +2080,15 @@ Vérifier que le fichier existe :
 ls -l /etc/apt/keyrings/grafana.gpg
 ```
 
+![Présence de la clé du dépôt Grafana.](images/06_verification_fichier_ls.png){width=65% fig-align="center"}
+
 ##### 3. Ajouter le dépôt Grafana
 
 ```bash
 echo "deb [signed-by=/etc/apt/keyrings/grafana.gpg] https://apt.grafana.com stable main" | sudo tee /etc/apt/sources.list.d/grafana.list
 ```
+
+![Ajout du dépôt Grafana.](images/06_ajouter_depot_grafana.png){width=80% fig-align="center"}
 
 ##### 4. Actualiser la liste des paquets
 
@@ -2102,11 +2108,15 @@ Toutes les commandes de cette étape sont à exécuter sur la VM `grafana`.
 sudo apt install -y grafana
 ```
 
+![Installation du paquet Grafana.](images/06_installer_paquet_grafana.png){width=65% fig-align="center"}
+
 ##### 2. Activer et démarrer le service
 
 ```bash
 sudo systemctl enable --now grafana-server
 ```
+
+![Activation et démarrage du service grafana-server.](images/06_activer_demarrer_service.png){width=60% fig-align="center"}
 
 Cette commande active le démarrage automatique de Grafana et démarre immédiatement le service.
 
@@ -2122,6 +2132,8 @@ Le résultat doit contenir :
 Active: active (running)
 ```
 
+![État du service grafana-server.](images/06_verifier_etat_service.png){width=65% fig-align="center"}
+
 ##### 4. Vérifier que l'API locale répond
 
 Au premier démarrage, Grafana initialise sa base de données : l'API peut mettre une à deux minutes à répondre. Pendant ce temps, `curl` affiche `Could not connect to server`. Patienter, puis exécuter :
@@ -2129,6 +2141,8 @@ Au premier démarrage, Grafana initialise sa base de données : l'API peut mettr
 ```bash
 curl -fsS http://localhost:3000/api/health
 ```
+
+![Réponse de l'API locale de Grafana.](images/06_verifier_ecoute_du_port.png){width=65% fig-align="center"}
 
 La réponse doit contenir notamment :
 
@@ -2164,6 +2178,8 @@ Cette étape se fait sur le navigateur de la machine hôte (Windows), et non dan
    ```
 
 3. La page de connexion Grafana doit apparaître.
+
+   ![Page de connexion de Grafana depuis la machine hôte.](images/06_grafana_dans_navigateur.png){width=58% fig-align="center"}
 4. Utiliser les identifiants initiaux :
    - utilisateur : `admin` ;
    - mot de passe : `admin`.
@@ -2188,6 +2204,7 @@ Résultat attendu :
 ```text
 Prometheus Server is Ready.
 ```
+![Prometheus joignable depuis la VM grafana.](images/06_prometheus_is_ready.png){width=58% fig-align="center"}
 
 ::: {.callout-warning}
 Si `curl` indique `Connection refused`, vérifier que Prometheus est démarré sur la VM `prometheus`. Si la commande expire ou indique que l'hôte est inaccessible, vérifier les adresses IP et le réseau Host-only des deux VM.
@@ -2200,7 +2217,11 @@ Si les installations de @sec-install-prometheus et @sec-install-blackbox ne sont
 Cette étape se fait dans l'interface web de Grafana, depuis Windows.
 
 1. Dans le menu de gauche, ouvrir **Connections**.
+
+   ![Menu Connections de Grafana.](images/06_menu_connections.png){width=58% fig-align="center"}
 2. Cliquer sur **Data sources**.
+
+   ![Page Data sources de Grafana.](images/06_data_sources.png){width=58% fig-align="center"}
 3. Cliquer sur **Add data source**.
 4. Choisir **Prometheus**.
 5. Dans le champ **Prometheus server URL**, saisir :
@@ -2209,10 +2230,14 @@ Cette étape se fait dans l'interface web de Grafana, depuis Windows.
    http://192.168.56.10:9090
    ```
 
+   ![URL du serveur Prometheus dans la source de données.](images/06_prometheus_server_url.png){width=58% fig-align="center"}
+
 6. Descendre en bas de la page.
 7. Cliquer sur **Save & test**.
 
 Le résultat attendu est un message confirmant que la source de données fonctionne.
+
+![Test réussi de la source de données Prometheus.](images/06_save_test.png){width=58% fig-align="center"}
 
 ::: {.callout-note}
 Utiliser `192.168.56.10` et non `localhost`. Depuis la VM `grafana`, `localhost` désigne la VM Grafana elle-même, pas la VM Prometheus.
@@ -2233,10 +2258,20 @@ Dans Grafana (toujours sur la page Windows) :
 
 1. Ouvrir **Dashboards** dans le menu de gauche.
 2. Cliquer sur **New**, puis **New dashboard**.
-3. Cliquer sur **Add new element (si le tableau de droite n'est pas encore ouvert)**. (voir image add new element)
-4. Appuyer sur la croix bleue de la section Panel **Add new panel button**. (voir image add panel button)
-5. Sélectionner **Configure visualization**. (voir image configure_visualization)
-6. Sélectionner la source de données **Prometheus**. (voir image data source prometheus)
+
+   ![Création d'un nouveau tableau de bord.](images/06_new_dashboards.png){width=58% fig-align="center"}
+3. Cliquer sur **Add new element** (si le panneau de droite n'est pas encore ouvert).
+
+   ![Bouton Add new element.](images/06_add_new_element.png){width=38% fig-align="center"}
+4. Appuyer sur la croix bleue de la section Panel (**Add new panel**).
+
+   ![Ajout d'un panneau.](images/06_add_panel_button.png){width=38% fig-align="center"}
+5. Sélectionner **Configure visualization**.
+
+   ![Bouton Configure visualization.](images/06_configure_visualization.png){width=58% fig-align="center"}
+6. Sélectionner la source de données **Prometheus**.
+
+   ![Sélection de Prometheus comme source de données.](images/06_data_source_prometheus.png){width=58% fig-align="center"}
 
 Un écran de création de panneau apparaît.
 
@@ -2244,17 +2279,31 @@ Un écran de création de panneau apparaît.
 
 Pour chaque panneau (répéter cela 4 fois en ajustant le titre, la visualisation et la requête selon les panneaux de la section 3 ci dessous):
 
-1. Repérer la zone Queries, située sous le graphique. (voir image zone query)
+1. Repérer la zone Queries, située sous le graphique.
+
+   ![Zone Queries de l'éditeur de panneau.](images/06_zone_query.png){width=58% fig-align="center"}
+
 2. Vérifier que la source de données Prometheus est sélectionnée. Elle apparaît à côté de Data source.
-3. Sélectionner le mode Code (à côté de Builder). (voir image selection code)
+3. Sélectionner le mode Code (à côté de Builder).
+
+   ![Passage en mode Code.](images/06_selectionner_code.png){width=58% fig-align="center"}
+
 4. Cliquer dans le champ Enter a PromQL query....
 5. Copier la requête correspondant au panneau (voir section 3 en dessous, chaque panneau possède une requête)
 6. Cliquer sur Run queries pour exécuter la requête.
 7. Dans All visualizations (en haut à droite), choisir le type de visualisation indiqué pour le panneau (Stat ou Time series).
-8. Configurer le titre du panneau dans title (voir le titre de chaque panneau section 3) . (voir image title_panneau)
+
+   ![Choix du type de visualisation.](images/06_selectionner_stat.png){width=58% fig-align="center"}
+
+8. Configurer le titre du panneau dans Title (voir le titre de chaque panneau au point 3).
+
+   ![Titre du panneau.](images/06_title_panneau.png){width=58% fig-align="center"}
+
 9. Cliquer sur Back en haut à droite pour revenir au tableau de bord, puis sur Save pour enregistrer les modifications.
 
-Pour ajouter le panneau suivant, cliquer sur le bouton enter edit mode (voir image edit mode) et répéter cela pour chaque panneau.
+Pour ajouter le panneau suivant, cliquer sur le bouton **Enter edit mode** et répéter cela pour chaque panneau.
+
+![Passage en mode édition du tableau de bord.](images/06_edit_mode.png){width=58% fig-align="center"}
 
 ::: {.callout-note}
 Les intitulés et l'emplacement de certains boutons peuvent varier légèrement selon la version de Grafana. Dans les versions récentes, le bouton Configure visualization permet d'accéder à l'éditeur du panneau. Le bouton Apply peut être remplacé par Back, suivi de Save pour enregistrer le tableau de bord.
@@ -2290,6 +2339,8 @@ Dans les options du panneau, ouvrir **Value mappings** et ajouter :
 - valeur `0` → texte `DOWN`.
 
 Cliquer sur **UPDATE**.
+
+![Value mappings du panneau Disponibilité Apache : 1 → UP, 0 → DOWN.](images/06_value_mappings.png){width=58% fig-align="center"}
 
 ##### 4. Panneau 2 — État des machines
 
