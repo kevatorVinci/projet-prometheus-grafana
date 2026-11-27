@@ -2204,7 +2204,8 @@ Résultat attendu :
 ```text
 Prometheus Server is Ready.
 ```
-![Prometheus joignable depuis la VM grafana.](images/06_prometheus_is_ready.png){width=58% fig-align="center"}
+
+![Réponse de Prometheus à `/-/ready` (capture prise localement avec `localhost`). Depuis la VM grafana, la même commande vise `http://192.168.56.10:9090/-/ready`.](images/06_prometheus_is_ready.png){width=58% fig-align="center"}
 
 ::: {.callout-warning}
 Si `curl` indique `Connection refused`, vérifier que Prometheus est démarré sur la VM `prometheus`. Si la commande expire ou indique que l'hôte est inaccessible, vérifier les adresses IP et le réseau Host-only des deux VM.
@@ -2230,7 +2231,7 @@ Cette étape se fait dans l'interface web de Grafana, depuis Windows.
    http://192.168.56.10:9090
    ```
 
-   ![URL du serveur Prometheus dans la source de données.](images/06_prometheus_server_url.png){width=58% fig-align="center"}
+   ![Saisie de l'URL du serveur Prometheus. Le message « Please enter a valid URL » visible ici n'est pas l'état final : avec l'URL `http://192.168.56.10:9090`, la source de données est validée par Save & test (capture suivante).](images/06_prometheus_server_url.png){width=58% fig-align="center"}
 
 6. Descendre en bas de la page.
 7. Cliquer sur **Save & test**.
